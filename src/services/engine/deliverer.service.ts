@@ -6,6 +6,7 @@ import type { Connection, ExportItem, ExportRun } from '../../types';
 import type { Destination, ObjectInfo } from '../../types/destination.types';
 import { DestinationUnavailableError, ImageNotFoundError, KeyOutsideRootError, NotFoundError } from '../../utils/errors';
 import type { EngineDeps } from './engineDeps.service';
+import { renewLease } from './lease.service';
 
 /** The run's destination, built from the tenant's connection named in the config. */
 export async function destinationForRun(run: ExportRun, deps: EngineDeps): Promise<Destination> {
@@ -104,7 +105,6 @@ async function deliverItem(run: ExportRun, item: ExportItem, destination: Destin
 
     await deps.faults.hit('deliver.afterUpload', info);
     await markDelivered(run, item, stored, false, deps);
-    // Chunk 7 renews the lease here.
   } catch (error) {
     // Chunk 8 adds onMissingImage "fail", retries and pausing. Everything else is not caught.
     if (error instanceof ImageNotFoundError) return markSkipped(run, item, 'image_not_found', error, deps);
@@ -137,6 +137,9 @@ export async function deliver(run: ExportRun, deps: EngineDeps): Promise<'done' 
       const item = await next();
       if (!item) return;
       await deliverItem(current, item, destination, deps);
+      // A checkpoint after every finished item. A runner whose lease was taken
+      // over stops here with LeaseLostError.
+      await renewLease(current.tenantId, current._id, deps);
     }
   };
 

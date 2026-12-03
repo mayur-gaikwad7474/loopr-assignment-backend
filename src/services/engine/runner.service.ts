@@ -7,6 +7,7 @@ import { deliver } from './deliverer.service';
 import type { EngineDeps } from './engineDeps.service';
 import { getLatestDefinition } from './exportDefinition.service';
 import { finalize } from './finalizer.service';
+import { acquireLease, releaseLease, renewLease } from './lease.service';
 import { plan } from './planner.service';
 
 /** The tenant's highest sequence number right now, or 0 if it has no records. */
@@ -58,16 +59,29 @@ async function loadRun(tenantId: string, runId: string): Promise<ExportRun> {
   return run;
 }
 
+/** Gives the lease up and returns the run as stored afterwards. */
+async function releaseAndLoad(tenantId: string, runId: string, deps: EngineDeps): Promise<ExportRun> {
+  await releaseLease(tenantId, runId, deps);
+  return loadRun(tenantId, runId);
+}
+
 /**
  * Plans, delivers and finalizes a run. Starting and resuming are the same call:
  * every step works from the stored state and skips what is already done.
  *
- * Chunk 7 adds the lease around this; chunk 8 adds resuming `paused` runs and
- * retrying the failed items of a `completed_with_errors` run.
+ * The lease comes first, so only one runner works on a run at a time
+ * (LeaseHeldError otherwise). An unexpected error, a SimulatedCrash or a
+ * LeaseLostError is rethrown with the lease left in place: it expires, and the
+ * next runner resumes from the ledger, as it would after a real process death.
+ *
+ * Chunk 8 adds resuming `paused` runs and retrying the failed items of a
+ * `completed_with_errors` run.
  */
 export async function executeRun(tenantId: string, runId: string, deps: EngineDeps): Promise<ExportRun> {
-  let run = await loadRun(tenantId, runId);
-  if (run.status === 'succeeded' || run.status === 'failed' || run.status === 'completed_with_errors') return run;
+  let run = await acquireLease(tenantId, runId, deps);
+  if (run.status === 'succeeded' || run.status === 'failed' || run.status === 'completed_with_errors') {
+    return releaseAndLoad(tenantId, runId, deps);
+  }
 
   if (!run.planCursor.done) {
     await plan(run, deps);
@@ -75,7 +89,10 @@ export async function executeRun(tenantId: string, runId: string, deps: EngineDe
   }
 
   const outcome = await deliver(run, deps);
-  if (outcome !== 'done') return loadRun(tenantId, runId);
+  if (outcome !== 'done') return releaseAndLoad(tenantId, runId, deps);
 
-  return finalize(run, deps);
+  // One more checkpoint, so a runner that lost the run does not finalize it.
+  await renewLease(tenantId, runId, deps);
+  await finalize(run, deps);
+  return releaseAndLoad(tenantId, runId, deps);
 }

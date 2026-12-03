@@ -7,6 +7,7 @@ import { ExportItemModel } from '../src/models/exportItem.model';
 import { ExportRunModel } from '../src/models/exportRun.model';
 import { InspectionRecordModel } from '../src/models/inspectionRecord.model';
 import { getLatestDefinition, saveDefinition } from '../src/services/engine/exportDefinition.service';
+import { acquireLease } from '../src/services/engine/lease.service';
 import { plan } from '../src/services/engine/planner.service';
 import { startRun } from '../src/services/engine/runner.service';
 import type { ExportItem, ExportRun, InspectionRecord } from '../src/types';
@@ -49,6 +50,8 @@ const ledger = (items: ExportItem[]) =>
 async function planNew(tenantId: string, config: Record<string, any>, deps = env.deps()) {
   const definition = await saveDefinition(tenantId, config);
   const run = await startRun(tenantId, definition.name, deps);
+  // plan renews the lease at every page, so it must be held, as executeRun does.
+  await acquireLease(tenantId, run._id, deps);
   await plan(run, deps);
   return { run: await runOf(tenantId, run._id), items: await itemsOf(tenantId, run._id) };
 }
@@ -155,6 +158,7 @@ describe('startRun', () => {
     await saveDefinition('initech', { ...CONFIG_A(), name: 'empty-tenant' });
     const run = await startRun('initech', 'empty-tenant', env.deps());
     expect(run.boundary).toEqual({ maxSeq: 0 });
+    await acquireLease('initech', run._id, env.deps());
     await plan(run, env.deps());
     expect(await itemsOf('initech', run._id)).toEqual([]);
     expect((await runOf('initech', run._id)).status).toBe('delivering');
@@ -204,6 +208,7 @@ describe('plan', () => {
     const late = await insertRecord({ _id: 'R-LATE-1' });
     try {
       expect(late.seq).toBeGreaterThan(run.boundary.maxSeq);
+      await acquireLease('acme', run._id, env.deps());
       await plan(run, env.deps());
       const items = await itemsOf('acme', run._id);
       expect(items).toHaveLength(6);
@@ -211,6 +216,7 @@ describe('plan', () => {
 
       const next = await startRun('acme', 'late-arrival', env.deps());
       expect(next.boundary.maxSeq).toBe(late.seq);
+      await acquireLease('acme', next._id, env.deps());
       await plan(next, env.deps());
       expect((await itemsOf('acme', next._id)).map((i) => i.recordId)).toContain('R-LATE-1');
     } finally {
@@ -266,6 +272,7 @@ describe('plan', () => {
       faults: scriptedFaults([{ point: 'plan.afterPage', error: () => new SimulatedCrash('process died after page 1') }]),
     });
     const run = await startRun('acme', 'paged', deps);
+    await acquireLease('acme', run._id, deps);
     await expect(plan(run, deps)).rejects.toBeInstanceOf(SimulatedCrash);
 
     const stopped = await runOf('acme', run._id);
@@ -285,6 +292,7 @@ describe('plan', () => {
     const deps = env.deps({ pageSize: 10, faults: { hit: async (point, info) => { if (point === 'plan.afterPage') seen.push(info); } } });
     const definition = await saveDefinition('acme', { ...CONFIG_B(), name: 'page-count' });
     const run = await startRun('acme', definition.name, deps);
+    await acquireLease('acme', run._id, deps);
     await plan(run, deps);
     expect(seen).toEqual([1, 2, 3, 4].map((page) => ({ runId: run._id, page })));
   });

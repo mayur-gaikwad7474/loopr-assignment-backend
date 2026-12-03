@@ -15,6 +15,7 @@ import { ExportItemModel } from '../models/exportItem.model';
 import { ExportRunModel } from '../models/exportRun.model';
 import { defaultDeps } from '../services/engine/engineDeps.service';
 import { saveDefinition } from '../services/engine/exportDefinition.service';
+import { acquireLease, releaseLease } from '../services/engine/lease.service';
 import { plan } from '../services/engine/planner.service';
 import { startRun } from '../services/engine/runner.service';
 import type { ExportItem, ExportRun } from '../types';
@@ -38,6 +39,9 @@ if (!resumeId && !configFile) {
 
 const env = loadEnv();
 const deps = defaultDeps(env, {
+  // A fixed runner ID: after a simulated crash the lease stays held, and only the
+  // same owner may take it back before it expires. This lets --resume run at once.
+  runnerId: 'plan-script',
   pageSize,
   log: () => undefined,
   faults: crashAfterPage
@@ -65,7 +69,9 @@ try {
   }
 
   try {
+    await acquireLease(tenantId, run._id, deps);
     await plan(run, deps);
+    await releaseLease(tenantId, run._id, deps);
   } catch (error) {
     if (!(error instanceof SimulatedCrash)) throw error;
     console.log(`\n*** ${error.message}. Resume with: npm run plan -- --resume ${run._id} --tenant ${tenantId}`);

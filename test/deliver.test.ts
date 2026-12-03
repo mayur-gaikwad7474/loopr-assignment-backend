@@ -10,6 +10,7 @@ import { createDestination } from '../src/services/destinations/destinationRegis
 import type { EngineDeps } from '../src/services/engine/engineDeps.service';
 import { saveDefinition } from '../src/services/engine/exportDefinition.service';
 import { manifestKey } from '../src/services/engine/finalizer.service';
+import { acquireLease, releaseLease } from '../src/services/engine/lease.service';
 import { plan } from '../src/services/engine/planner.service';
 import { getProgress, listItems } from '../src/services/engine/progress.service';
 import { executeRun, startRun } from '../src/services/engine/runner.service';
@@ -316,7 +317,10 @@ describe('deliver', () => {
   it('getProgress reports a planned run with no lease as stalled, with every item pending', async () => {
     await saveDefinition('acme', { ...CONFIG_A(), name: 'planned-only' });
     const run = await startRun('acme', 'planned-only', env.deps());
+    // Plan under the lease, then give it up, as a runner that stopped after planning would.
+    await acquireLease('acme', run._id, env.deps());
     await plan(run, env.deps());
+    await releaseLease('acme', run._id, env.deps());
     const progress = await getProgress('acme', run._id, env.deps());
     expect(progress.status).toBe('delivering');
     expect(progress.stalled).toBe(true);

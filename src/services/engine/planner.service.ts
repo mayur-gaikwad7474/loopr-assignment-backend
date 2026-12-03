@@ -9,6 +9,7 @@ import { NotFoundError } from '../../utils/errors';
 import { renderKey } from '../../utils/keyTemplate';
 import { selectImages } from '../../utils/select';
 import type { EngineDeps } from './engineDeps.service';
+import { renewLease } from './lease.service';
 
 const DUPLICATE_KEY = 11000;
 
@@ -155,7 +156,7 @@ export async function plan(run: ExportRun, deps: EngineDeps): Promise<void> {
       { tenantId: current.tenantId, _id: current._id, status: 'planning' },
       { $set: { 'planCursor.lastSeq': lastSeq } },
     );
-    // Chunk 7 renews the lease here.
+    await renewLease(current.tenantId, current._id, deps);
     deps.log('plan.page', { tenantId: current.tenantId, runId: current._id, page, lastSeq, items: ops.length });
     await deps.faults.hit('plan.afterPage', { runId: current._id, page });
   }
