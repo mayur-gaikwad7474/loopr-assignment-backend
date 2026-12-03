@@ -1,0 +1,8 @@
+{
+  "name": "invalid-example",
+  "source": { "workspaceIds": [] },
+  "select": { "results": ["fail"] },
+  "layout": { "keyTemplate": "{session.name}/{record.operator}/{image.id}.{image.ext}" },
+  "destination": { "connectionId": "acme-bucket", "prefix": "broken" },
+  "schedule": "hourly"
+}

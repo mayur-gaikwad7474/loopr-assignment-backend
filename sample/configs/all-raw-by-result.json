@@ -1,0 +1,8 @@
+{
+  "name": "all-raw-by-result",
+  "source": { "workspaceIds": ["ws-plant-1", "ws-plant-2"] },
+  "select": { "imageKinds": ["raw"] },
+  "layout": { "keyTemplate": "{session.name}/{record.result}/{record.inspectedAt:yyyyMMdd}_{image.id}.{image.ext}" },
+  "destination": { "connectionId": "acme-bucket", "prefix": "raw-archive" },
+  "onMissingImage": "fail"
+}

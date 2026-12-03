@@ -1,0 +1,53 @@
+import { randomUUID } from 'node:crypto';
+import { ExportDefinitionModel } from '../../models/exportDefinition.model';
+import type { ExportDefinition } from '../../types';
+import { NotFoundError, ValidationError } from '../../utils/errors';
+import { parseConfig } from '../../validators/exportConfig.validator';
+
+const DUPLICATE_KEY = 11000;
+const MAX_SAVE_ATTEMPTS = 20;
+
+/**
+ * Validates a config and saves it as the next version of its name, for this
+ * tenant. A saved version is never changed: every save, even an identical one,
+ * creates a new version. Throws ValidationError with every problem.
+ *
+ * Chunk 5 checks the shape only; chunk 9 adds the checks against the database.
+ */
+export async function saveDefinition(tenantId: string, input: unknown): Promise<ExportDefinition> {
+  const parsed = parseConfig(input);
+  if (!parsed.ok) throw new ValidationError(parsed.errors);
+  const { config } = parsed;
+
+  for (let attempt = 1; ; attempt++) {
+    const latest = await ExportDefinitionModel.findOne({ tenantId, name: config.name })
+      .sort({ version: -1 })
+      .select({ version: 1 })
+      .lean<{ version: number }>();
+    const definition: ExportDefinition = {
+      _id: randomUUID(),
+      tenantId,
+      name: config.name,
+      version: (latest?.version ?? 0) + 1,
+      config,
+      createdAt: new Date(),
+    };
+    try {
+      await ExportDefinitionModel.create(definition);
+      return definition;
+    } catch (error) {
+      // Two saves picked the same version number; the unique index let one win. Try the next number.
+      if ((error as { code?: unknown }).code === DUPLICATE_KEY && attempt < MAX_SAVE_ATTEMPTS) continue;
+      throw error;
+    }
+  }
+}
+
+/** The newest version of an export, for this tenant only. */
+export async function getLatestDefinition(tenantId: string, name: string): Promise<ExportDefinition> {
+  const definition = await ExportDefinitionModel.findOne({ tenantId, name })
+    .sort({ version: -1 })
+    .lean<ExportDefinition>();
+  if (!definition) throw new NotFoundError(`export "${name}" does not exist for tenant ${tenantId}`);
+  return definition;
+}

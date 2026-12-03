@@ -1,0 +1,9 @@
+{
+  "name": "failed-annotated-by-session",
+  "source": { "workspaceIds": ["ws-plant-1"] },
+  "select": { "results": ["fail"], "imageKinds": ["annotated"] },
+  "layout": { "keyTemplate": "{session.name}/{record.serialNumber}_{image.kind}_{image.id}.{image.ext}" },
+  "destination": { "connectionId": "acme-bucket", "prefix": "inspections" },
+  "onMissingImage": "skip",
+  "retry": { "maxAttempts": 3, "baseDelayMs": 200 }
+}
