@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import { ExportItemModel } from '../../models/exportItem.model';
 import { ExportRunModel } from '../../models/exportRun.model';
 import type { ExportItem, ExportRun, ItemStatus, RunStatus } from '../../types';
-import { NotFoundError } from '../../utils/errors';
+import { DestinationUnavailableError, NotFoundError } from '../../utils/errors';
 import { destinationForRun } from './deliverer.service';
 import type { EngineDeps } from './engineDeps.service';
 
@@ -66,7 +66,8 @@ async function* manifestChunks(run: ExportRun, status: RunStatus, counts: Counts
  * Writes the manifest, then sets the final status. The manifest is written
  * last, after every item has an outcome, so its presence means the export is
  * complete. If the process dies before the status is saved, finalizing again
- * rewrites the same manifest.
+ * rewrites the same manifest. If the destination is down, the run is paused
+ * instead, and returned in that state.
  */
 export async function finalize(run: ExportRun, deps: EngineDeps): Promise<ExportRun> {
   const current = await ExportRunModel.findOne({ tenantId: run.tenantId, _id: run._id }).lean<ExportRun>();
@@ -79,9 +80,24 @@ export async function finalize(run: ExportRun, deps: EngineDeps): Promise<Export
   if (pending > 0) throw new Error(`run ${current._id} still has ${pending} pending items and cannot be finalized`);
   const status: RunStatus = counts.skipped > 0 || counts.failed > 0 ? 'completed_with_errors' : 'succeeded';
 
-  const destination = await destinationForRun(current, deps);
   const key = manifestKey(current);
-  await destination.put(key, Readable.from(manifestChunks(current, status, counts, deps.now())));
+  try {
+    const destination = await destinationForRun(current, deps);
+    await destination.put(key, Readable.from(manifestChunks(current, status, counts, deps.now())));
+  } catch (error) {
+    // Every image is delivered but the manifest cannot be written: pause, so a
+    // resume writes it once the destination is back.
+    if (!(error instanceof DestinationUnavailableError)) throw error;
+    const pauseReason = `destination unavailable while writing the manifest: ${error.message}`;
+    const paused = await ExportRunModel.findOneAndUpdate(
+      { tenantId: current.tenantId, _id: current._id, status: 'delivering' },
+      { $set: { status: 'paused', pauseReason } },
+      { returnDocument: 'after' },
+    ).lean<ExportRun>();
+    if (!paused) throw new Error(`run ${current._id} changed status while it was being finalized`);
+    deps.log('run.paused', { tenantId: current.tenantId, runId: current._id, pauseReason });
+    return paused;
+  }
 
   const finished = await ExportRunModel.findOneAndUpdate(
     { tenantId: current.tenantId, _id: current._id, status: 'delivering' },

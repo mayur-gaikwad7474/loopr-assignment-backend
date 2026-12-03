@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ExportItemModel } from '../../models/exportItem.model';
 import { ExportRunModel } from '../../models/exportRun.model';
 import { InspectionRecordModel } from '../../models/inspectionRecord.model';
 import type { ExportRun } from '../../types';
@@ -59,6 +60,25 @@ async function loadRun(tenantId: string, runId: string): Promise<ExportRun> {
   return run;
 }
 
+/**
+ * Sets a finished run's `failed` items back to `pending`, keeping `attempts`,
+ * and the run back to `delivering`. Items first: if the process dies between
+ * the two writes, the next call finds the pending items and reopens the run.
+ * Returns false, changing nothing, when there is nothing to retry.
+ */
+async function reopenFailedItems(run: ExportRun, deps: EngineDeps): Promise<boolean> {
+  const { tenantId, _id: runId } = run;
+  await ExportItemModel.updateMany({ tenantId, runId, status: 'failed' }, { $set: { status: 'pending', reason: null } });
+  if (!(await ExportItemModel.exists({ tenantId, runId, status: 'pending' }))) return false;
+
+  await ExportRunModel.updateOne(
+    { tenantId, _id: runId, status: 'completed_with_errors' },
+    { $set: { status: 'delivering', finishedAt: null } },
+  );
+  deps.log('run.retryingFailed', { tenantId, runId });
+  return true;
+}
+
 /** Gives the lease up and returns the run as stored afterwards. */
 async function releaseAndLoad(tenantId: string, runId: string, deps: EngineDeps): Promise<ExportRun> {
   await releaseLease(tenantId, runId, deps);
@@ -74,13 +94,26 @@ async function releaseAndLoad(tenantId: string, runId: string, deps: EngineDeps)
  * LeaseLostError is rethrown with the lease left in place: it expires, and the
  * next runner resumes from the ledger, as it would after a real process death.
  *
- * Chunk 8 adds resuming `paused` runs and retrying the failed items of a
- * `completed_with_errors` run.
+ * Resuming also covers the two ways a run can stop short: a `paused` run goes
+ * back to delivering, and a `completed_with_errors` run tries its `failed`
+ * items again. Skipped items stay skipped; their image does not exist.
  */
 export async function executeRun(tenantId: string, runId: string, deps: EngineDeps): Promise<ExportRun> {
   let run = await acquireLease(tenantId, runId, deps);
-  if (run.status === 'succeeded' || run.status === 'failed' || run.status === 'completed_with_errors') {
-    return releaseAndLoad(tenantId, runId, deps);
+  if (run.status === 'succeeded' || run.status === 'failed') return releaseAndLoad(tenantId, runId, deps);
+
+  if (run.status === 'completed_with_errors') {
+    if (!(await reopenFailedItems(run, deps))) return releaseAndLoad(tenantId, runId, deps);
+    run = await loadRun(tenantId, runId);
+  }
+
+  if (run.status === 'paused') {
+    await ExportRunModel.updateOne(
+      { tenantId, _id: runId, status: 'paused' },
+      { $set: { status: 'delivering', pauseReason: null } },
+    );
+    deps.log('run.resumed', { tenantId, runId });
+    run = await loadRun(tenantId, runId);
   }
 
   if (!run.planCursor.done) {
