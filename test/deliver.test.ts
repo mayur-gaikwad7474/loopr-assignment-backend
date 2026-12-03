@@ -6,6 +6,7 @@ import type { Readable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ExportItemModel } from '../src/models/exportItem.model';
 import { ExportRunModel } from '../src/models/exportRun.model';
+import { WorkspaceModel } from '../src/models/workspace.model';
 import { createDestination } from '../src/services/destinations/destinationRegistry.service';
 import type { EngineDeps } from '../src/services/engine/engineDeps.service';
 import { saveDefinition } from '../src/services/engine/exportDefinition.service';
@@ -306,6 +307,7 @@ describe('deliver', () => {
   });
 
   it('a run with nothing selected succeeds with an empty manifest', async () => {
+    await WorkspaceModel.create({ _id: 'ws-empty', tenantId: 'acme', name: 'A workspace with no records' });
     const { run, items } = await runExport('acme', {
       ...CONFIG_B(), name: 'nothing', source: { workspaceIds: ['ws-empty'] }, destination: { connectionId: 'acme-bucket', prefix: 'nothing' },
     });

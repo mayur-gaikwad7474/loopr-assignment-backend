@@ -74,15 +74,29 @@ function joinPath(path: readonly PropertyKey[]): string {
   return path.map(String).join('.');
 }
 
-/** Turns Zod issues into ConfigErrors; an unknown field gets one error naming that field. */
-function toConfigErrors(issues: readonly z.core.$ZodIssue[]): ConfigError[] {
+/** The raw input's value at a path, or undefined if any step is missing. */
+function valueAt(input: unknown, path: readonly PropertyKey[]): unknown {
+  let value = input;
+  for (const key of path) {
+    if (value === null || typeof value !== 'object') return undefined;
+    value = (value as Record<PropertyKey, unknown>)[key];
+  }
+  return value;
+}
+
+/**
+ * Turns Zod issues into ConfigErrors; an unknown field gets one error naming
+ * that field. A missing field is told apart from a wrong value by looking at
+ * the raw input: Zod 4 does not put the input on its issues by default.
+ */
+function toConfigErrors(issues: readonly z.core.$ZodIssue[], input: unknown): ConfigError[] {
   const errors: ConfigError[] = [];
   for (const issue of issues) {
     if (issue.code === 'unrecognized_keys') {
       for (const key of issue.keys) {
         errors.push({ path: joinPath([...issue.path, key]), message: 'unknown field' });
       }
-    } else if (issue.code === 'invalid_type' && issue.input === undefined) {
+    } else if (issue.code === 'invalid_type' && valueAt(input, issue.path) === undefined) {
       errors.push({ path: joinPath(issue.path), message: 'is required' });
     } else {
       errors.push({ path: joinPath(issue.path), message: issue.message });
@@ -109,7 +123,7 @@ function dateRangeErrors(input: unknown): ConfigError[] {
  */
 export function parseConfig(input: unknown): ConfigResult {
   const parsed = exportConfigSchema.safeParse(input);
-  const errors = [...(parsed.success ? [] : toConfigErrors(parsed.error.issues)), ...dateRangeErrors(input)];
+  const errors = [...(parsed.success ? [] : toConfigErrors(parsed.error.issues, input)), ...dateRangeErrors(input)];
   if (!parsed.success || errors.length > 0) return { ok: false, errors };
   const config: ExportConfig = parsed.data;
   return { ok: true, config };

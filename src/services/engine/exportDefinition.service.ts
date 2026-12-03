@@ -2,20 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { ExportDefinitionModel } from '../../models/exportDefinition.model';
 import type { ExportDefinition } from '../../types';
 import { NotFoundError, ValidationError } from '../../utils/errors';
-import { parseConfig } from '../../validators/exportConfig.validator';
+import { validateConfig } from '../configValidation.service';
 
 const DUPLICATE_KEY = 11000;
 const MAX_SAVE_ATTEMPTS = 20;
 
 /**
  * Validates a config and saves it as the next version of its name, for this
- * tenant. A saved version is never changed: every save, even an identical one,
- * creates a new version. Throws ValidationError with every problem.
- *
- * Chunk 5 checks the shape only; chunk 9 adds the checks against the database.
+ * tenant. A saved version is a promise that downstream systems rely on, so it
+ * is never changed: every save, even an identical one, creates a new version,
+ * and runs already started keep their own copy. Throws ValidationError with
+ * every problem, shape and database checks together; nothing is saved then.
  */
 export async function saveDefinition(tenantId: string, input: unknown): Promise<ExportDefinition> {
-  const parsed = parseConfig(input);
+  const parsed = await validateConfig(tenantId, input);
   if (!parsed.ok) throw new ValidationError(parsed.errors);
   const { config } = parsed;
 

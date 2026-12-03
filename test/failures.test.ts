@@ -3,6 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ExportItemModel } from '../src/models/exportItem.model';
+import { ConnectionModel } from '../src/models/connection.model';
 import { ExportRunModel } from '../src/models/exportRun.model';
 import { createDestination } from '../src/services/destinations/destinationRegistry.service';
 import { PAUSE_AFTER_DESTINATION_FAILURES } from '../src/services/engine/deliverer.service';
@@ -224,9 +225,14 @@ describe('destination-wide failures: pause the run', () => {
     expect(items.every((i) => i.status === 'delivered' && i.attempts === 1)).toBe(true);
   });
 
-  it('a connection that does not exist pauses the run before any item is tried', async () => {
+  it('a connection deleted after the config was saved pauses the run before any item is tried', async () => {
+    await ConnectionModel.create({ _id: 'gone-bucket', tenantId: 'acme', type: 'local-folder', settings: { root: 'gone-bucket' }, secretRef: 'vault://acme/gone' });
     const cfg = { ...config(CONFIG_B(), 'no-connection'), destination: { connectionId: 'gone-bucket', prefix: 'no-connection' } };
-    const { run, items } = await runOnce(cfg);
+    await saveDefinition('acme', cfg);
+    await ConnectionModel.deleteOne({ tenantId: 'acme', _id: 'gone-bucket' });
+    const started = await startRun('acme', cfg.name, env.deps());
+    const run = await executeRun('acme', started._id, env.deps());
+    const items = await itemsOf(run._id);
     expect(run.status).toBe('paused');
     expect(run.pauseReason).toContain('gone-bucket');
     expect(items.every((i) => i.status === 'pending' && i.attempts === 0)).toBe(true);

@@ -13,7 +13,8 @@ import { startRun } from '../src/services/engine/runner.service';
 import type { ExportItem, ExportRun, InspectionRecord } from '../src/types';
 import { NotFoundError, SimulatedCrash, ValidationError } from '../src/utils/errors';
 import { noFaults, scriptedFaults } from '../src/utils/faultInjector';
-import { setupTestEnv, type TestEnv } from './helpers/testEnv';
+import { WorkspaceModel } from '../src/models/workspace.model';
+import { insertUncheckedDefinition, setupTestEnv, type TestEnv } from './helpers/testEnv';
 
 const SAMPLES = path.resolve(import.meta.dirname, '../sample/configs');
 const sample = (file: string): Record<string, any> =>
@@ -47,8 +48,8 @@ const ledger = (items: ExportItem[]) =>
   items.map((i) => ({ imageId: i.imageId, recordId: i.recordId, sessionId: i.sessionId, destKey: i.destKey, ref: i.ref, status: i.status }));
 
 /** Saves a config under a new name for this test, and starts and plans a run of it. */
-async function planNew(tenantId: string, config: Record<string, any>, deps = env.deps()) {
-  const definition = await saveDefinition(tenantId, config);
+async function planNew(tenantId: string, config: Record<string, any>, deps = env.deps(), save = saveDefinition) {
+  const definition = await save(tenantId, config);
   const run = await startRun(tenantId, definition.name, deps);
   // plan renews the lease at every page, so it must be held, as executeRun does.
   await acquireLease(tenantId, run._id, deps);
@@ -106,7 +107,9 @@ describe('export definitions', () => {
   it('gives each tenant its own versions, and hides other tenants\' definitions', async () => {
     await saveDefinition('acme', { ...CONFIG_A(), name: 'shared-name' });
     await saveDefinition('acme', { ...CONFIG_A(), name: 'shared-name' });
-    const globex = await saveDefinition('globex', { ...CONFIG_A(), name: 'shared-name' });
+    const globex = await saveDefinition('globex', {
+      ...CONFIG_A(), name: 'shared-name', source: { workspaceIds: ['ws-main'] }, destination: { connectionId: 'globex-bucket', prefix: '' },
+    });
     expect(globex.version).toBe(1);
     await expect(getLatestDefinition('globex', 'versions-test')).rejects.toBeInstanceOf(NotFoundError);
     await expect(getLatestDefinition('acme', 'no-such-export')).rejects.toBeInstanceOf(NotFoundError);
@@ -155,7 +158,8 @@ describe('startRun', () => {
   });
 
   it('uses 0 as the frozen line for a tenant with no records', async () => {
-    await saveDefinition('initech', { ...CONFIG_A(), name: 'empty-tenant' });
+    // initech has no workspaces at all, so no config of it could pass validation.
+    await insertUncheckedDefinition('initech', { ...CONFIG_A(), name: 'empty-tenant' });
     const run = await startRun('initech', 'empty-tenant', env.deps());
     expect(run.boundary).toEqual({ maxSeq: 0 });
     await acquireLease('initech', run._id, env.deps());
@@ -299,6 +303,7 @@ describe('plan', () => {
 
   it('two images that render to the same key fail the run, naming the key; nothing is uploaded', async () => {
     // "img-dup/1" and "img-dup_1" both clean to "img-dup_1", so the keys collide.
+    await WorkspaceModel.create({ _id: 'ws-collide', tenantId: 'acme', name: 'Collisions' });
     const record = await insertRecord({
       _id: 'R-COLLIDE', workspaceId: 'ws-collide',
       images: [
@@ -325,6 +330,7 @@ describe('plan', () => {
       expect((await runOf('acme', run._id)).status).toBe('failed');
     } finally {
       await InspectionRecordModel.deleteOne({ tenantId: 'acme', _id: 'R-COLLIDE' });
+      await WorkspaceModel.deleteOne({ tenantId: 'acme', _id: 'ws-collide' });
     }
   });
 
@@ -342,17 +348,25 @@ describe('plan', () => {
   });
 
   it('planning for tenant acme creates no item from tenant globex', async () => {
-    const { items } = await planNew('acme', { ...CONFIG_B(), name: 'acme-only', source: { workspaceIds: ['ws-plant-1', 'ws-plant-2', 'ws-main'] } });
+    // validateConfig refuses ws-main for acme; this shows planning is fenced even if such a config got in.
+    const { items } = await planNew(
+      'acme', { ...CONFIG_B(), name: 'acme-only', source: { workspaceIds: ['ws-plant-1', 'ws-plant-2', 'ws-main'] } },
+      env.deps(), insertUncheckedDefinition,
+    );
     expect(items).toHaveLength(40);
     expect(items.every((i) => i.tenantId === 'acme' && i.recordId.startsWith('R-') && !i.imageId.startsWith('g-'))).toBe(true);
   });
 
   it('a globex config that names an acme workspace plans nothing', async () => {
-    const { run, items } = await planNew('globex', { ...CONFIG_B(), name: 'sneaky', source: { workspaceIds: ['ws-plant-1'] } });
+    const { run, items } = await planNew(
+      'globex', { ...CONFIG_B(), name: 'sneaky', source: { workspaceIds: ['ws-plant-1'] } }, env.deps(), insertUncheckedDefinition,
+    );
     expect(items).toEqual([]);
     expect(run.boundary).toEqual({ maxSeq: 20 });
 
-    const own = await planNew('globex', { ...CONFIG_B(), name: 'own', source: { workspaceIds: ['ws-main'] } });
+    const own = await planNew('globex', {
+      ...CONFIG_B(), name: 'own', source: { workspaceIds: ['ws-main'] }, destination: { connectionId: 'globex-bucket', prefix: 'raw-archive' },
+    });
     expect(own.items).toHaveLength(20);
     expect(own.items.every((i) => i.tenantId === 'globex' && i.imageId.startsWith('g-img-'))).toBe(true);
   });

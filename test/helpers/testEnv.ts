@@ -4,9 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import mongoose from 'mongoose';
 import { connectDb, disconnectDb } from '../../src/db';
+import { ExportDefinitionModel } from '../../src/models/exportDefinition.model';
 import { loadEnv } from '../../src/env';
 import { defaultDeps, type EngineDeps } from '../../src/services/engine/engineDeps.service';
 import { seed, type SeedInfo } from '../../src/services/seed.service';
+import type { ExportDefinition } from '../../src/types';
+import { parseConfig } from '../../src/validators/exportConfig.validator';
 
 export interface TestEnv {
   dbName: string;                 // unique per call
@@ -22,6 +25,25 @@ export interface TestEnv {
   /** Every event passed to log(), in order. */
   logs: Array<{ event: string; fields: Record<string, unknown> }>;
   cleanup(): Promise<void>;       // drops the database, removes the folders, disconnects
+}
+
+/**
+ * Stores a definition the way saveDefinition did before chunk 9: shape checked,
+ * but not checked against the database. Tests use it to show that the engine
+ * stays inside its tenant even if a bad config got in (by an old version, a
+ * bug, or a direct database write).
+ */
+export async function insertUncheckedDefinition(tenantId: string, input: unknown): Promise<ExportDefinition> {
+  const parsed = parseConfig(input);
+  if (!parsed.ok) throw new Error(`config shape is invalid: ${JSON.stringify(parsed.errors)}`);
+  const latest = await ExportDefinitionModel.findOne({ tenantId, name: parsed.config.name })
+    .sort({ version: -1 }).select({ version: 1 }).lean<{ version: number }>();
+  const definition: ExportDefinition = {
+    _id: randomUUID(), tenantId, name: parsed.config.name, version: (latest?.version ?? 0) + 1,
+    config: parsed.config, createdAt: new Date(),
+  };
+  await ExportDefinitionModel.create(definition);
+  return definition;
 }
 
 export const TEST_START_TIME = new Date('2026-12-03T10:00:00.000Z');
