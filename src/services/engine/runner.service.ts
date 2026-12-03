@@ -2,8 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { ExportRunModel } from '../../models/exportRun.model';
 import { InspectionRecordModel } from '../../models/inspectionRecord.model';
 import type { ExportRun } from '../../types';
+import { NotFoundError } from '../../utils/errors';
+import { deliver } from './deliverer.service';
 import type { EngineDeps } from './engineDeps.service';
 import { getLatestDefinition } from './exportDefinition.service';
+import { finalize } from './finalizer.service';
+import { plan } from './planner.service';
 
 /** The tenant's highest sequence number right now, or 0 if it has no records. */
 async function highestSeq(tenantId: string): Promise<number> {
@@ -46,4 +50,32 @@ export async function startRun(tenantId: string, definitionName: string, deps: E
   const stored = await ExportRunModel.findOne({ tenantId, _id: run._id }).lean<ExportRun>();
   if (!stored) throw new Error(`run ${run._id} vanished right after it was created`);
   return stored;
+}
+
+async function loadRun(tenantId: string, runId: string): Promise<ExportRun> {
+  const run = await ExportRunModel.findOne({ tenantId, _id: runId }).lean<ExportRun>();
+  if (!run) throw new NotFoundError(`run ${runId} does not exist for tenant ${tenantId}`);
+  return run;
+}
+
+/**
+ * Plans, delivers and finalizes a run. Starting and resuming are the same call:
+ * every step works from the stored state and skips what is already done.
+ *
+ * Chunk 7 adds the lease around this; chunk 8 adds resuming `paused` runs and
+ * retrying the failed items of a `completed_with_errors` run.
+ */
+export async function executeRun(tenantId: string, runId: string, deps: EngineDeps): Promise<ExportRun> {
+  let run = await loadRun(tenantId, runId);
+  if (run.status === 'succeeded' || run.status === 'failed' || run.status === 'completed_with_errors') return run;
+
+  if (!run.planCursor.done) {
+    await plan(run, deps);
+    run = await loadRun(tenantId, runId);
+  }
+
+  const outcome = await deliver(run, deps);
+  if (outcome !== 'done') return loadRun(tenantId, runId);
+
+  return finalize(run, deps);
 }
