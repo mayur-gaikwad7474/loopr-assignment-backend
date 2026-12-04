@@ -13,12 +13,14 @@ import { renewLease } from './lease.service';
 
 const DUPLICATE_KEY = 11000;
 
-/** The database filter for one page of records: tenant, frozen line, and the config's source. */
-function pageFilter(run: ExportRun, afterSeq: number): Record<string, unknown> {
-  const { source } = run.config;
+/**
+ * The records a config covers, as a database filter: the tenant's records in
+ * the chosen workspaces, sessions and dates. The planner and the preview script
+ * both use it, so a preview shows what a run would plan.
+ */
+export function sourceFilter(tenantId: string, source: ExportConfig['source']): Record<string, unknown> {
   const filter: Record<string, unknown> = {
-    tenantId: run.tenantId,
-    seq: { $gt: afterSeq, $lte: run.boundary.maxSeq },
+    tenantId,
     workspaceId: { $in: source.workspaceIds },
   };
   if (source.sessionIds) filter.sessionId = { $in: source.sessionIds };
@@ -30,6 +32,11 @@ function pageFilter(run: ExportRun, afterSeq: number): Record<string, unknown> {
     filter.inspectedAt = range;
   }
   return filter;
+}
+
+/** The database filter for one page of records: the config's source, up to the frozen line. */
+function pageFilter(run: ExportRun, afterSeq: number): Record<string, unknown> {
+  return { ...sourceFilter(run.tenantId, run.config.source), seq: { $gt: afterSeq, $lte: run.boundary.maxSeq } };
 }
 
 function destKeyFor(config: ExportConfig, record: InspectionRecord, session: Session, image: InspectionRecord['images'][number]): string {
@@ -45,13 +52,35 @@ function destKeyFor(config: ExportConfig, record: InspectionRecord, session: Ses
   return config.destination.prefix ? `${config.destination.prefix}/${key}` : key;
 }
 
-/** One upsert per image. $setOnInsert means a page planned twice changes nothing. */
+/**
+ * The source data is inconsistent in a way that makes the run impossible to
+ * plan. It is found before anything is uploaded, so the run fails with the
+ * reason, like a key collision does, instead of dying without a word.
+ */
+class PlanProblem extends Error {}
+
+/**
+ * One upsert per image. An image is identified by its record and its image ID;
+ * $setOnInsert means a page planned twice changes nothing.
+ */
 function itemUpserts(run: ExportRun, records: InspectionRecord[], sessions: Map<string, Session>): AnyBulkWriteOperation<ExportItem>[] {
   const ops: AnyBulkWriteOperation<ExportItem>[] = [];
   for (const record of records) {
     const session = sessions.get(record.sessionId);
-    if (!session) throw new Error(`record ${record._id} of tenant ${run.tenantId} names session ${record.sessionId}, which does not exist`);
+    if (!session) {
+      throw new PlanProblem(
+        `record ${record._id} names session ${record.sessionId}, which does not exist. Fix the record, then start a new run.`,
+      );
+    }
+    const seen = new Set<string>();
     for (const image of selectImages(record, run.config.select)) {
+      // Two entries with one ID would share a ledger row, and one image would vanish unnoticed.
+      if (seen.has(image.imageId)) {
+        throw new PlanProblem(
+          `record ${record._id} lists the image ID ${image.imageId} twice. Fix the record, then start a new run.`,
+        );
+      }
+      seen.add(image.imageId);
       const item: ExportItem = {
         _id: randomUUID(),
         tenantId: run.tenantId,
@@ -70,10 +99,10 @@ function itemUpserts(run: ExportRun, records: InspectionRecord[], sessions: Map<
         lastError: null,
         deliveredAt: null,
       };
-      const { tenantId, runId, imageId, ...rest } = item;
+      const { tenantId, runId, recordId, imageId, ...rest } = item;
       ops.push({
         updateOne: {
-          filter: { tenantId, runId, imageId },
+          filter: { tenantId, runId, recordId, imageId },
           update: { $setOnInsert: rest },
           upsert: true,
         },
@@ -129,21 +158,30 @@ export async function plan(run: ExportRun, deps: EngineDeps): Promise<void> {
         .map((s) => [s._id, s] as const),
     );
 
-    const ops = itemUpserts(current, records, sessions);
+    let ops: AnyBulkWriteOperation<ExportItem>[];
+    try {
+      ops = itemUpserts(current, records, sessions);
+    } catch (error) {
+      if (!(error instanceof PlanProblem)) throw error;
+      await failRun(current, error.message, deps);
+      return;
+    }
     if (ops.length > 0) {
       try {
         await ExportItemModel.bulkWrite(ops, { ordered: true });
       } catch (error) {
         const index = duplicateDestKeyIndex(error);
         if (index === null) throw error;
-        const op = ops[index] as { updateOne: { filter: { imageId: string }; update: { $setOnInsert: { destKey: string } } } };
+        const op = ops[index] as { updateOne: { filter: { recordId: string; imageId: string }; update: { $setOnInsert: { destKey: string } } } };
         const destKey = op.updateOne.update.$setOnInsert.destKey;
         const holder = await ExportItemModel.findOne({ tenantId: current.tenantId, runId: current._id, destKey })
-          .select({ imageId: 1 })
-          .lean<{ imageId: string }>();
+          .select({ imageId: 1, recordId: 1 })
+          .lean<{ imageId: string; recordId: string }>();
+        const first = holder ? `${holder.imageId} (record ${holder.recordId})` : 'an earlier image';
+        const second = `${op.updateOne.filter.imageId} (record ${op.updateOne.filter.recordId})`;
         await failRun(
           current,
-          `two images render to the same key "${destKey}": ${holder?.imageId ?? 'an earlier image'} and ${op.updateOne.filter.imageId}. ` +
+          `two images render to the same key "${destKey}": ${first} and ${second}. ` +
             'Change the key template so every image gets its own key.',
           deps,
         );

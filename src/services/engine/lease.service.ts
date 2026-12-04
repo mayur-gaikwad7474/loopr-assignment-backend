@@ -28,8 +28,10 @@ export async function acquireLease(tenantId: string, runId: string, deps: LeaseD
 
   const existing = await ExportRunModel.findOne({ tenantId, _id: runId }).select({ lease: 1 }).lean<Pick<ExportRun, 'lease'>>();
   if (!existing) throw new NotFoundError(`run ${runId} does not exist for tenant ${tenantId}`);
-  const holder = existing.lease ? `${existing.lease.owner} until ${existing.lease.expiresAt.toISOString()}` : 'another runner';
-  throw new LeaseHeldError(`run ${runId} is held by ${holder}`);
+  // The holder's name (host and process) stays in the server log; the API shows this message.
+  deps.log('lease.held', { tenantId, runId, owner: existing.lease?.owner ?? null, wantedBy: deps.runnerId });
+  const until = existing.lease ? ` until ${existing.lease.expiresAt.toISOString()}` : '';
+  throw new LeaseHeldError(`run ${runId} is being worked on by another runner${until}`);
 }
 
 /**
@@ -46,6 +48,26 @@ export async function renewLease(tenantId: string, runId: string, deps: LeaseDep
     deps.log('lease.lost', { tenantId, runId, owner: deps.runnerId });
     throw new LeaseLostError(`runner ${deps.runnerId} no longer holds the lease on run ${runId}`);
   }
+}
+
+/**
+ * Waits `ms` without letting the lease run out. The lease is renewed before the
+ * wait and after every slice of it, and a slice is a third of the lease, so a
+ * retry delay far longer than the lease never makes a healthy run look dead.
+ * Throws LeaseLostError, like any checkpoint, if the run was taken over.
+ */
+export async function sleepHoldingLease(
+  tenantId: string, runId: string, ms: number, deps: LeaseDeps & Pick<EngineDeps, 'sleep'>,
+): Promise<void> {
+  const slice = Math.max(1, Math.floor(deps.leaseMs / 3));
+  let left = ms;
+  do {
+    const step = Math.min(left, slice);
+    await renewLease(tenantId, runId, deps);
+    await deps.sleep(step);
+    left -= step;
+  } while (left > 0);
+  await renewLease(tenantId, runId, deps);
 }
 
 /** Gives the run up, only if this runner still holds it. */

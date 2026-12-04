@@ -37,7 +37,7 @@ Without Node on your machine:
 docker compose run --build --rm app npm test
 ```
 
-This builds the app image from the current code, starts MongoDB if needed, and runs the same tests inside a container. Keep `--build`: without it, Docker reuses an image built earlier, which may hold older code. Two tests report as skipped there: they check unreadable and read-only files, and the container runs as root, which ignores file permissions. They run normally on your machine.
+This builds the app image from the current code, starts MongoDB if needed, and runs the same tests inside a container. Keep `--build`: without it, Docker reuses an image built earlier, which may hold older code. Four tests report as skipped there: they check unreadable and read-only files and folders, and the container runs as root, which ignores file permissions. They run normally on your machine.
 
 ## The demo
 
@@ -87,6 +87,7 @@ The failure behaviour is proven by automated tests that need no real waiting: ti
 | Only one runner per run; takeover after the lease expires; a runner that lost its lease stops | `npx vitest run test/lease.test.ts` |
 | Tenant isolation, and a run that keeps its own config copy | `npx vitest run test/isolation.test.ts test/validation.test.ts test/versions.test.ts` |
 | The HTTP API end to end, including resume and `409` | `npx vitest run test/api.test.ts` |
+| Harder cases: a record or image the engine cannot process, a key the destination cannot store, a short outage, a retry delay longer than the lease, and error texts that reveal no server detail | `npx vitest run test/hardening.test.ts` |
 
 ## Use the API
 
@@ -116,8 +117,9 @@ curl -s $BASE/runs/$RUN
 # The skipped image and its reason
 curl -s "$BASE/runs/$RUN/items?status=skipped"
 
-# Resume (202), whether the run is stalled, paused or completed with errors.
-# Answers 409 while another runner holds the lease.
+# Resume (202), whether the run is stalled, paused or has failed images to retry.
+# Answers 409 while another runner holds the lease, or when the run is finished
+# and has nothing to resume.
 curl -s -X POST $BASE/runs/$RUN/resume
 
 # The latest version of each export, and the newest runs
@@ -137,7 +139,7 @@ Another tenant cannot see this run: `curl -s http://localhost:3000/api/tenants/g
 | `GET /runs/:runId/items?status=&limit=&after=` | `200 { items, nextAfter }`, or `404` |
 | `POST /runs/:runId/resume` | `202 { runId }`, `404`, or `409` |
 
-`GET /health` answers `200 { "status": "ok", "db": "connected" }`. Errors use one body: `{ "error": { "code", "message", "details" } }`.
+`GET /health` answers `200 { "status": "ok", "db": "connected" }`. Errors use one body: `{ "error": { "code", "message", "details" } }`. The codes are `validation_failed` and `bad_request` (400), `not_found` (404), `lease_held` and `not_resumable` (409), `payload_too_large` (413), `unsupported_media_type` (415) and `internal` (500).
 
 ## Export configurations
 

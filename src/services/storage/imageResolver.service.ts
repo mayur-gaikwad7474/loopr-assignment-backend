@@ -1,5 +1,6 @@
 import type { ImageRef } from '../../types';
 import type { ImageSource, ImageStore, OpenedImage } from '../../types/storage.types';
+import { ImageRefUnsupportedError } from '../../utils/errors';
 import { BlobStore } from './blobStore.service';
 import { LegacyStore } from './legacyStore.service';
 
@@ -23,7 +24,7 @@ export function createImageResolver(opts: { storageRoot: string }): ImageSource 
         case 'v2': return stores.v2.open(tenantId, ref);
         default: {
           const scheme = (ref as { scheme?: unknown }).scheme;
-          throw new Error(`unsupported image reference scheme ${JSON.stringify(scheme)}`);
+          throw new ImageRefUnsupportedError(`unsupported image reference scheme ${JSON.stringify(scheme)}`);
         }
       }
     },

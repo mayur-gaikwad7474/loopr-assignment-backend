@@ -56,9 +56,9 @@ async function* manifestChunks(run: ExportRun, status: RunStatus, counts: Counts
     key: i.destKey, imageId: i.imageId, recordId: i.recordId, sessionId: i.sessionId, sha256: i.sha256, sizeBytes: i.sizeBytes,
   }));
   yield ',\n  "skipped": ';
-  yield* jsonArray(run, 'skipped', { imageId: 1 }, (i) => ({ imageId: i.imageId, recordId: i.recordId, reason: i.reason }));
+  yield* jsonArray(run, 'skipped', { imageId: 1, recordId: 1 }, (i) => ({ imageId: i.imageId, recordId: i.recordId, reason: i.reason }));
   yield ',\n  "failed": ';
-  yield* jsonArray(run, 'failed', { imageId: 1 }, (i) => ({ imageId: i.imageId, recordId: i.recordId, error: i.lastError }));
+  yield* jsonArray(run, 'failed', { imageId: 1, recordId: 1 }, (i) => ({ imageId: i.imageId, recordId: i.recordId, error: i.lastError }));
   yield '\n}\n';
 }
 
@@ -101,7 +101,7 @@ export async function finalize(run: ExportRun, deps: EngineDeps): Promise<Export
 
   const finished = await ExportRunModel.findOneAndUpdate(
     { tenantId: current.tenantId, _id: current._id, status: 'delivering' },
-    { $set: { status, finishedAt: deps.now() } },
+    { $set: { status, finishedAt: deps.now(), lastError: null } },
     { returnDocument: 'after' },
   ).lean<ExportRun>();
   if (!finished) throw new Error(`run ${current._id} changed status while it was being finalized`);

@@ -84,7 +84,8 @@ describe('image resolver on hand-made storage', () => {
     ])('%s', async (_label, tenantId, ref) => {
       const error = await images.open(tenantId, ref).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ImageNotFoundError);
-      expect((error as Error).message).toContain(tenantId);
+      // The message reaches the ledger and the API, so it names no tenant folder, path or reference.
+      expect((error as Error).message).toBe('the image does not exist in storage');
     });
   });
 
@@ -115,7 +116,7 @@ describe('image resolver on hand-made storage', () => {
           this.destroy(Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }));
         },
       });
-      const mapped = mapStreamErrors(failing, 'acme', 'legacy/acme/2026/x.jpg');
+      const mapped = mapStreamErrors(failing);
       const error = await buffer(mapped).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ImageUnavailableError);
       expect((error as Error).message).toMatch(/EIO/);

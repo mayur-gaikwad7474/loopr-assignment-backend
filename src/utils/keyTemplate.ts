@@ -134,6 +134,10 @@ export function validateTemplate(template: string): string[] {
   if (template.startsWith('/')) problems.push('the template must not start with /');
   if (template.endsWith('/')) problems.push('the template must not end with /');
   if (template.includes('//')) problems.push('the template must not contain "//"');
+  // A folder named "." means "this folder", which no key may contain. A
+  // placeholder never renders as ".", so only the literal text can produce one.
+  const shape = parts.map((part) => (part.type === 'text' ? part.text : 'x')).join('');
+  if (shape.split('/').includes('.')) problems.push('the template must not contain a folder named "."');
   if (!hasImageId) {
     problems.push(`the template must contain {${REQUIRED_PLACEHOLDER}}, so that two images never share a key`);
   }

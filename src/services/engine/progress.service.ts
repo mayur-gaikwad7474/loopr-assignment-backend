@@ -1,3 +1,4 @@
+import type { PipelineStage } from 'mongoose';
 import { ExportItemModel } from '../../models/exportItem.model';
 import { ExportRunModel } from '../../models/exportRun.model';
 import type { ExportItem, ExportRun, ItemStatus, RunProgress } from '../../types';
@@ -43,12 +44,23 @@ function toProgress(run: ExportRun, groups: StatusGroup[], now: Date): RunProgre
   };
 }
 
-/** Ledger counts per run and status, for the given runs of one tenant, in one query. */
-async function statusGroups(tenantId: string, runIds: string[]): Promise<Map<string, StatusGroup[]>> {
-  const rows = await ExportItemModel.aggregate<{ _id: { runId: string; status: ItemStatus }; n: number; reused: number }>([
+/**
+ * Ledger counts per run and status. It uses only fields of the index
+ * { tenantId, runId, status, reused }, so MongoDB answers from the index and
+ * never reads an item document, however large the run.
+ */
+export function statusCountsPipeline(tenantId: string, runIds: string[]): PipelineStage[] {
+  return [
     { $match: { tenantId, runId: { $in: runIds } } },
     { $group: { _id: { runId: '$runId', status: '$status' }, n: { $sum: 1 }, reused: { $sum: { $cond: ['$reused', 1, 0] } } } },
-  ]);
+  ];
+}
+
+/** Ledger counts per run and status, for the given runs of one tenant, in one query. */
+async function statusGroups(tenantId: string, runIds: string[]): Promise<Map<string, StatusGroup[]>> {
+  const rows = await ExportItemModel.aggregate<{ _id: { runId: string; status: ItemStatus }; n: number; reused: number }>(
+    statusCountsPipeline(tenantId, runIds),
+  );
   const byRun = new Map<string, StatusGroup[]>();
   for (const row of rows) {
     const list = byRun.get(row._id.runId) ?? [];
@@ -81,6 +93,18 @@ export async function listRuns(
   return runs.map((run) => toProgress(run, groups.get(run._id) ?? [], now));
 }
 
+/**
+ * The query behind one page of a run's items, in `_id` order. It walks the
+ * index { runId, _id }, or { runId, status, _id } with a status filter, so a
+ * page costs the same however many other runs share the collection.
+ */
+export function itemsPageQuery(tenantId: string, runId: string, opts: { status?: ItemStatus; after?: string }, limit: number) {
+  const filter: Record<string, unknown> = { tenantId, runId };
+  if (opts.status) filter.status = opts.status;
+  if (opts.after) filter._id = { $gt: opts.after };
+  return ExportItemModel.find(filter).sort({ _id: 1 }).limit(limit);
+}
+
 /** One page of a run's ledger in `_id` order. Pass `nextAfter` back as `after` for the next page. */
 export async function listItems(
   tenantId: string,
@@ -90,12 +114,8 @@ export async function listItems(
   await findRun(tenantId, runId);
   const limit = Math.min(Math.max(Math.trunc(opts.limit ?? DEFAULT_LIMIT), 1), MAX_LIMIT);
 
-  const filter: Record<string, unknown> = { tenantId, runId };
-  if (opts.status) filter.status = opts.status;
-  if (opts.after) filter._id = { $gt: opts.after };
-
   // One extra row tells whether another page exists.
-  const rows = await ExportItemModel.find(filter).sort({ _id: 1 }).limit(limit + 1).lean<ExportItem[]>();
+  const rows = await itemsPageQuery(tenantId, runId, opts, limit + 1).lean<ExportItem[]>();
   const items = rows.slice(0, limit);
   return { items, nextAfter: rows.length > limit ? items[items.length - 1]!._id : null };
 }

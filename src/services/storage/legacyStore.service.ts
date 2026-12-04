@@ -18,6 +18,6 @@ export class LegacyStore implements ImageStore<'v1'> {
 
   open(tenantId: string, ref: Extract<ImageRef, { scheme: 'v1' }>): Promise<OpenedImage> {
     const file = resolveInside(this.root, tenantId, ref.path);
-    return openLocalImage(file, tenantId, `v1:${ref.path}`);
+    return openLocalImage(file);
   }
 }

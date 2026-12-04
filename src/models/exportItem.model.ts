@@ -23,12 +23,17 @@ const exportItemSchema = new Schema<ExportItem>(
   },
   { collection: 'exportItems', versionKey: false },
 );
-// Planning a page twice cannot create a second row for the same image...
-exportItemSchema.index({ runId: 1, imageId: 1 }, { unique: true });
+// Planning a page twice cannot create a second row for the same image. An image
+// is identified by its record and its image ID: image IDs alone may repeat.
+exportItemSchema.index({ runId: 1, recordId: 1, imageId: 1 }, { unique: true });
 // ...and two images can never be planned under the same key.
 exportItemSchema.index({ runId: 1, destKey: 1 }, { unique: true });
 // The deliverer pages through pending items in _id order.
 exportItemSchema.index({ runId: 1, status: 1, _id: 1 });
+// Paging through all of a run's items in _id order (GET /runs/:id/items).
+exportItemSchema.index({ runId: 1, _id: 1 });
+// Counting a run's items per status reads this index only, never the items.
+exportItemSchema.index({ tenantId: 1, runId: 1, status: 1, reused: 1 });
 
 export const ExportItemModel =
   (mongoose.models.ExportItem as mongoose.Model<ExportItem> | undefined) ??

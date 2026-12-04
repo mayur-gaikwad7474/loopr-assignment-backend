@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { tenantOf } from '../middlewares/tenant.middleware';
 import type { EngineDeps } from '../services/engine/engineDeps.service';
-import { acquireLease } from '../services/engine/lease.service';
+import { acquireLease, releaseLease } from '../services/engine/lease.service';
 import { getProgress, listItems, listRuns } from '../services/engine/progress.service';
 import { executeRun, reopenRun, startRun } from '../services/engine/runner.service';
-import type { ConfigError, ItemStatus } from '../types';
+import type { ConfigError, ExportItem, ItemStatus } from '../types';
 import type { BackgroundTasks } from '../utils/backgroundTasks';
-import { ValidationError } from '../utils/errors';
+import { RunNotResumableError, ValidationError } from '../utils/errors';
 
 export interface RunControllerContext {
   deps: EngineDeps;
@@ -27,12 +27,35 @@ const ITEM_STATUSES: readonly ItemStatus[] = ['pending', 'delivered', 'skipped',
  *
  * A paused or partly failed run is reopened before answering too, so a client
  * that polls straight after the 202 sees it working, not its old final status.
+ *
+ * A run with nothing left to do (succeeded, failed, or completed with only
+ * skipped images) is refused with RunNotResumableError: answering 202 would
+ * promise work that never happens.
  */
 async function launch(ctx: RunControllerContext, tenantId: string, runId: string): Promise<void> {
   const runner: EngineDeps = { ...ctx.deps, runnerId: `${ctx.deps.runnerId}/${randomUUID().slice(0, 8)}` };
   await acquireLease(tenantId, runId, runner);
-  await reopenRun(tenantId, runId, runner);
+  let run;
+  try {
+    run = await reopenRun(tenantId, runId, runner);
+  } catch (error) {
+    await releaseLease(tenantId, runId, runner);
+    throw error;
+  }
+  if (run.status !== 'planning' && run.status !== 'delivering') {
+    await releaseLease(tenantId, runId, runner);
+    throw new RunNotResumableError(`run ${runId} is ${run.status}: there is nothing to resume`);
+  }
   ctx.background.run(() => executeRun(tenantId, runId, runner), { tenantId, runId, runnerId: runner.runnerId });
+}
+
+/**
+ * What the API shows of a ledger row. The tenant ID and the storage reference
+ * (where Loopr keeps the image) are internal and stay out.
+ */
+function toPublicItem(item: ExportItem) {
+  const { tenantId: _tenantId, ref: _ref, ...shown } = item;
+  return shown;
 }
 
 export function runController(ctx: RunControllerContext) {
@@ -45,7 +68,7 @@ export function runController(ctx: RunControllerContext) {
       res.status(202).json({ runId: run._id });
     },
 
-    /** POST /runs/:runId/resume: continues a stalled, paused or partly failed run. 202, 404 or 409. */
+    /** POST /runs/:runId/resume: continues a stalled, paused or partly failed run. 202; 404; 409 if held or finished. */
     async resume(req: Request<{ runId: string }>, res: Response): Promise<void> {
       const tenantId = tenantOf(res);
       await launch(ctx, tenantId, req.params.runId);
@@ -75,11 +98,12 @@ export function runController(ctx: RunControllerContext) {
       if (after !== undefined && typeof after !== 'string') errors.push({ path: 'after', message: 'must be given once' });
       if (errors.length > 0) throw new ValidationError(errors, 'The query is invalid');
 
-      res.json(await listItems(tenantOf(res), req.params.runId, {
+      const page = await listItems(tenantOf(res), req.params.runId, {
         ...(status !== undefined ? { status: status as ItemStatus } : {}),
         ...(limit !== undefined ? { limit: Number(limit) } : {}),
         ...(after ? { after: after as string } : {}),
-      }));
+      });
+      res.json({ items: page.items.map(toPublicItem), nextAfter: page.nextAfter });
     },
   };
 }

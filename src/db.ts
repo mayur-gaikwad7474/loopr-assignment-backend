@@ -14,6 +14,28 @@ export async function connectDb(uri: string, dbName?: string): Promise<typeof mo
 
 export async function ensureIndexes(): Promise<void> {
   await Promise.all(Object.values(mongoose.models).map((model) => model.createIndexes()));
+  await dropObsoleteIndexes();
+}
+
+/**
+ * Indexes an earlier version created and this one must not keep. createIndexes
+ * only adds; a unique index that is no longer in a schema would go on refusing
+ * writes. Each entry is `[collection, index name]`.
+ */
+const OBSOLETE_INDEXES: ReadonlyArray<readonly [string, string]> = [
+  // The ledger was unique per (run, image ID); it is now per (run, record, image ID).
+  ['exportItems', 'runId_1_imageId_1'],
+];
+
+async function dropObsoleteIndexes(): Promise<void> {
+  const NOT_THERE = new Set([26, 27]); // NamespaceNotFound, IndexNotFound
+  for (const [collection, index] of OBSOLETE_INDEXES) {
+    try {
+      await mongoose.connection.collection(collection).dropIndex(index);
+    } catch (error) {
+      if (!NOT_THERE.has((error as { code?: number }).code ?? -1)) throw error;
+    }
+  }
 }
 
 export async function disconnectDb(): Promise<void> {

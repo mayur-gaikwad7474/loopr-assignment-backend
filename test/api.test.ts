@@ -207,7 +207,10 @@ describe('resume', () => {
 
     const { app, background } = makeApp();
     const held = await request(app).post(`${api('acme')}/runs/${run._id}/resume`).expect(409);
-    expect(held.body.error).toMatchObject({ code: 'lease_held', message: expect.stringContaining('crashed-runner') });
+    expect(held.body.error.code).toBe('lease_held');
+    // The holder's name (host and process) is for the server log, not for the tenant.
+    expect(held.body.error.message).not.toContain('crashed-runner');
+    expect(env.logs.some((l) => l.event === 'lease.held' && l.fields.owner === 'crashed-runner')).toBe(true);
 
     env.clock.advance(TEST_LEASE_MS + 1);
     expect((await request(app).get(`${api('acme')}/runs/${run._id}`).expect(200)).body.stalled).toBe(true);

@@ -3,7 +3,7 @@ import { ExportItemModel } from '../../models/exportItem.model';
 import { ExportRunModel } from '../../models/exportRun.model';
 import { InspectionRecordModel } from '../../models/inspectionRecord.model';
 import type { ExportRun } from '../../types';
-import { NotFoundError } from '../../utils/errors';
+import { describeForLog, INTERNAL_ERROR_NOTE, LeaseLostError, NotFoundError, SimulatedCrash } from '../../utils/errors';
 import { deliver } from './deliverer.service';
 import type { EngineDeps } from './engineDeps.service';
 import { getLatestDefinition } from './exportDefinition.service';
@@ -119,9 +119,16 @@ export async function reopenRun(tenantId: string, runId: string, deps: EngineDep
  * every step works from the stored state and skips what is already done.
  *
  * The lease comes first, so only one runner works on a run at a time
- * (LeaseHeldError otherwise). An unexpected error, a SimulatedCrash or a
- * LeaseLostError is rethrown with the lease left in place: it expires, and the
- * next runner resumes from the ledger, as it would after a real process death.
+ * (LeaseHeldError otherwise).
+ *
+ * A SimulatedCrash or a LeaseLostError is rethrown with nothing touched: the
+ * process is gone, or the run belongs to someone else now. The lease expires
+ * and the next runner resumes from the ledger.
+ *
+ * Any other unexpected error is rethrown too, but first the run is marked with
+ * a note and the lease is given up. The run then shows as stalled with a
+ * reason, and can be resumed at once, instead of looking alive with no
+ * explanation until the lease runs out.
  *
  * Resuming also covers the two ways a run can stop short (see reopenRun).
  */
@@ -129,19 +136,46 @@ export async function executeRun(tenantId: string, runId: string, deps: EngineDe
   let run = await acquireLease(tenantId, runId, deps);
   if (run.status === 'succeeded' || run.status === 'failed') return releaseAndLoad(tenantId, runId, deps);
 
-  run = await reopenRun(tenantId, runId, deps);
-  if (run.status === 'completed_with_errors') return releaseAndLoad(tenantId, runId, deps); // nothing to retry
+  try {
+    run = await reopenRun(tenantId, runId, deps);
+    if (run.status === 'completed_with_errors') return await releaseAndLoad(tenantId, runId, deps); // nothing to retry
 
-  if (!run.planCursor.done) {
-    await plan(run, deps);
-    run = await loadRun(tenantId, runId);
+    if (!run.planCursor.done) {
+      await plan(run, deps);
+      run = await loadRun(tenantId, runId);
+    }
+
+    const outcome = await deliver(run, deps);
+    if (outcome !== 'done') return await releaseAndLoad(tenantId, runId, deps);
+
+    // One more checkpoint, so a runner that lost the run does not finalize it.
+    await renewLease(tenantId, runId, deps);
+    await finalize(run, deps);
+    return await releaseAndLoad(tenantId, runId, deps);
+  } catch (error) {
+    if (!(error instanceof SimulatedCrash) && !(error instanceof LeaseLostError)) {
+      await noteUnexpectedError(tenantId, runId, error, deps);
+    }
+    throw error;
   }
+}
 
-  const outcome = await deliver(run, deps);
-  if (outcome !== 'done') return releaseAndLoad(tenantId, runId, deps);
-
-  // One more checkpoint, so a runner that lost the run does not finalize it.
-  await renewLease(tenantId, runId, deps);
-  await finalize(run, deps);
-  return releaseAndLoad(tenantId, runId, deps);
+/**
+ * Best effort: writes a neutral note on the run (the API shows it to the
+ * tenant) and frees the lease, if this runner still holds it. The real cause
+ * goes to the server log. If the database is the problem, this fails quietly
+ * and the lease simply expires.
+ */
+async function noteUnexpectedError(tenantId: string, runId: string, error: unknown, deps: EngineDeps): Promise<void> {
+  deps.log('run.unexpectedError', {
+    tenantId, runId, cause: describeForLog(error), stack: error instanceof Error ? error.stack : undefined,
+  });
+  try {
+    await ExportRunModel.updateOne(
+      { tenantId, _id: runId, 'lease.owner': deps.runnerId },
+      { $set: { lastError: INTERNAL_ERROR_NOTE, lease: null } },
+    );
+  } catch {
+    // Nothing more can be done here.
+  }
 }

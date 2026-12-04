@@ -1,8 +1,10 @@
 import type { NextFunction, Request, Response } from 'express';
 import type { ConfigError } from '../types';
-import { LeaseHeldError, NotFoundError, ValidationError } from '../utils/errors';
+import { LeaseHeldError, NotFoundError, RunNotResumableError, ValidationError } from '../utils/errors';
 
-type ErrorCode = 'validation_failed' | 'not_found' | 'lease_held' | 'internal';
+type ErrorCode =
+  | 'validation_failed' | 'bad_request' | 'payload_too_large' | 'unsupported_media_type'
+  | 'not_found' | 'lease_held' | 'not_resumable' | 'internal';
 
 function send(res: Response, status: number, code: ErrorCode, message: string, details: ConfigError[] = []): void {
   res.status(status).json({ error: { code, message, details } });
@@ -23,12 +25,20 @@ export function errorMiddleware(log: (event: string, fields: Record<string, unkn
     if (error instanceof ValidationError) return send(res, 400, 'validation_failed', error.message, error.errors);
     if (error instanceof NotFoundError) return send(res, 404, 'not_found', error.message);
     if (error instanceof LeaseHeldError) return send(res, 409, 'lease_held', error.message);
+    if (error instanceof RunNotResumableError) return send(res, 409, 'not_resumable', error.message);
 
-    // A body that is not valid JSON, or too large, from express.json().
-    const status = (error as { status?: unknown; type?: unknown }).status;
+    // Errors Express itself raises before a route runs: a body it cannot read,
+    // or a URL it cannot decode. Each keeps its own meaning and status.
+    const { status, type } = error as { status?: unknown; type?: unknown };
     if (typeof status === 'number' && status >= 400 && status < 500) {
-      const message = (error as { type?: unknown }).type === 'entity.parse.failed' ? 'the request body is not valid JSON' : 'the request body was refused';
-      return send(res, 400, 'validation_failed', message, [{ path: '', message }]);
+      if (type === 'entity.parse.failed') {
+        const message = 'the request body is not valid JSON';
+        return send(res, 400, 'validation_failed', message, [{ path: '', message }]);
+      }
+      if (status === 413) return send(res, 413, 'payload_too_large', 'the request body is too large');
+      if (status === 415) return send(res, 415, 'unsupported_media_type', 'the request body uses an encoding that is not supported');
+      const message = error instanceof URIError ? 'the request URL is malformed' : 'the request could not be understood';
+      return send(res, 400, 'bad_request', message);
     }
 
     log('http.error', {

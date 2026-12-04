@@ -88,7 +88,7 @@ Three properties make this work:
 | `exportDefinitions` | Configuration versions: `(tenantId, name, version)` is unique |
 | `connections` | Destination type, settings, secret reference |
 | `exportRuns` | One per run: pinned config copy, status, frozen line, planning position, lease, pause reason, last error |
-| `exportItems` | The ledger: one row per unit of work with destination key, status, attempts, checksum, size, reason |
+| `exportItems` | The ledger: one row per unit of work with destination key, status, attempts, checksum, size, reason. For images a unit is one image of one record: `(runId, recordId, imageId)` is unique, and so is `(runId, destKey)` |
 
 Configurations refer to the canonical record (placeholders such as `record.serialNumber`), never to database collections or internal field names, so an internal schema change does not break a customer's export.
 
@@ -215,7 +215,7 @@ This is the run the prototype performs in its tests, with sample configuration A
 5. **Resume.** Once the lease has expired, another runner takes it with one atomic update. A second runner trying at the same moment is refused (`409`). The new runner reads the ledger: three rows are still pending. For `img-0016-ann` it asks the destination first, finds the object with the same checksum, and ticks the row with `reused: true`, uploading nothing. The other two are copied.
 6. **Finalize.** With nothing pending, the run writes `inspections/_manifests/<runId>.json`, listing five delivered objects with checksums and one skipped image with its reason, then sets the status `completed_with_errors`. The result is identical to a run that never crashed: same files, same manifest lists, each image uploaded once.
 
-If the customer's bucket had gone down instead, three destination failures in a row would have paused the run, with no image marked failed. Resume would have continued it once the bucket was back.
+If the customer's bucket had gone down instead, the image being copied would have been tried three times with growing delays, and the run would then have paused, with no image marked failed. Resume would have continued it once the bucket was back.
 
 ---
 
@@ -226,11 +226,15 @@ If the customer's bucket had gone down instead, three destination failures in a 
 | Failure | Scope | Response |
 |---|---|---|
 | Invalid configuration | Before any run | Rejected on save with every error at once |
-| Two images render to the same key | One run, found while planning | Run `failed` with the key and both image IDs in `lastError`; nothing uploaded |
-| Image reference points to nothing | One item, permanent | Item `skipped` with a reason; run continues. With `"onMissingImage": "fail"`, run `failed` |
+| Two images render to the same key | One run, found while planning | Run `failed` with the key and both images (ID and record) in `lastError`; nothing uploaded |
+| A record names a session that does not exist, or lists one image ID twice | One run, found while planning | Run `failed` with the record named in `lastError`; nothing uploaded |
+| Image can never be delivered: its reference points to nothing or is in an unknown format, or the destination cannot store its key (a name too long, a file in its way) | One item, permanent | Item `skipped` with a reason (`image_not_found`, `unsupported_reference`, `key_rejected`, `key_outside_root`); run continues. With `"onMissingImage": "fail"`, run `failed`, naming the image |
 | Image storage error or timeout | One item, temporary | Retried with exponential backoff and jitter up to `maxAttempts`, then item `failed`; a resume retries it |
-| Destination unavailable | The whole destination | Item stays `pending` with attempts unchanged; three in a row pause the run with a reason |
-| Destination fails once or twice, then works | Short hiccup | The items are tried again in the same run; no pause |
+| Destination unavailable | The whole destination | The same image is tried again after a growing delay. If three tries in a row fail, the item stays `pending` with attempts unchanged and the run is `paused` with a reason |
+| Destination fails for a moment, then works | Short hiccup | The image is retried after a short delay and delivered; no pause, even when several uploads fail at the same moment |
+| An unexpected error on one image | One item | Item `failed` with a neutral note; the cause goes to the server log; run continues |
+| An unexpected error in the run itself, such as the database being unreachable | Whole run | A neutral note is written to `lastError` and the lease is released, so the run shows as `stalled` with a reason and can be resumed at once |
+| A retry delay longer than the lease | One run | The lease is renewed before and during every wait, so a waiting run never looks dead |
 | Manifest cannot be written | End of run | Run `paused`; resume writes the manifest |
 | Process dies | Whole run | Lease expires; resume continues from the ledger |
 | Process dies between upload and ledger write | One item | Next runner finds the object with the same checksum and ticks the row without uploading |
@@ -243,19 +247,23 @@ Each guarantee holds in the prototype and is proven by a named automated test.
 
 | # | Guarantee | Proven by |
 |---|---|---|
-| G1 | **Complete accounting.** Every selected image within the run's scope ends `delivered`, `skipped` with a reason, or `failed` with an error, and the manifest lists all of them. | `deliver.test.ts` › "gives every item the outcome in appendix L", "writes a manifest that matches appendix I" |
+| G1 | **Complete accounting.** Every selected image within the run's scope ends `delivered`, `skipped` with a reason, or `failed` with an error, and the manifest lists all of them. Two images that share an image ID are both accounted for, or the run fails while planning. | `deliver.test.ts` › "gives every item the outcome in appendix L", "writes a manifest that matches appendix I"; `hardening.test.ts` › "in two records, both are exported when their keys differ", "twice in one record, the run fails while planning and names the record" |
 | G2 | **No duplicate objects.** A retry or resume writes the same key, so the destination never holds two copies of an image. | `crashResume.test.ts` › "the ledger and destination files equal an uninterrupted run"; `destination.test.ts` › "writing the same key twice leaves one file, with the second content" |
 | G3 | **Progress survives a crash.** Recorded work is never redone; the in-doubt item is detected, not uploaded again. | `crashResume.test.ts` › "uploads every image exactly once across both runners", "the in-doubt image is delivered with reused: true" |
 | G4 | **The result does not depend on crashes.** A crashed and resumed run equals an uninterrupted one, during planning or delivery. | `crashResume.test.ts` › "the manifest lists equal those of an uninterrupted run", "resumes from the saved position; the ledger and files equal an uninterrupted run" |
 | G5 | **Stable scope.** A record that arrives after the run starts is not in that run. | `plan.test.ts` › "a record inserted after startRun is not planned; the next run gets it (fix.md test 7)" |
 | G6 | **No partial files.** A reader never sees a half-written object under its final key. | `destination.test.ts` › "a source that fails halfway leaves no file under the key and no temporary file", "while a write is in progress, nothing is visible under the final key" |
 | G7 | **One runner per run.** | `lease.test.ts` › "when many runners race for a free run, exactly one wins", "throws LeaseHeldError while another runner holds a live lease, and changes nothing (fix.md test 9)" |
-| G8 | **A destination outage fails no item.** | `failures.test.ts` › "pauses after 3 failures in a row, fails no item and counts no attempt; resumes to succeeded (fix.md test 6)" |
+| G8 | **A destination outage fails no item, and a short one does not pause the run.** | `failures.test.ts` › "pauses after 3 failures in a row, fails no item and counts no attempt; resumes to succeeded (fix.md test 6)"; `hardening.test.ts` › "three uploads failing at the same moment are retried after a delay; the run is not paused" |
 | G9 | **A temporary failure is retried; a permanent one is not.** | `failures.test.ts` › "an image unavailable twice, then available, is delivered with attempts 3 after two growing delays (fix.md test 4)", "a missing image is not retried" |
 | G10 | **A run never changes once started.** It uses its own copy of the configuration. | `versions.test.ts` › "a run started on version 1 and executed after version 2 was saved uses version 1's naming"; `isolation.test.ts` › "editing the definition document in place does not change a started run" |
 | G11 | **Tenant isolation.** A configuration cannot name, select or write to another tenant's workspaces, records or connections. | `validation.test.ts` › "acme cannot name a workspace of globex", "acme cannot name a connection of globex"; `isolation.test.ts` › "an acme config naming globex's workspace and connection plans nothing from globex and writes nothing to its bucket" |
 | G12 | **No key escapes its folder.** Template values cannot add `../` or `/`. | `keyTemplate.test.ts` › the `cleanValue` and `renderKey` cases; `destination.test.ts` › "keys that try to leave the root raise KeyOutsideRootError" |
 | G13 | **A repeated export uploads nothing.** | `deliver.test.ts` › "a second run uploads nothing: every item is delivered with reused: true (fix.md test 11)" |
+| G14 | **One bad image never stops or pauses the run.** An image the engine cannot read, cannot name at the destination, or trips over unexpectedly is recorded, and the others are delivered. | `hardening.test.ts` › "a segment longer than the file system allows skips that image; the run is not paused", "an image reference in an unknown format is skipped; the other images are delivered", "an unexpected error on one image fails that image only, and keeps its details out of the ledger" |
+| G15 | **A run that stops always says why.** A planning problem fails the run with the record named; an unexpected error leaves a note and frees the lease. | `hardening.test.ts` › "a record naming a session that does not exist fails the run with the reason", "an unexpected error while planning is recorded on the run and the lease is released" |
+| G16 | **A waiting run keeps its lease.** A retry delay longer than the lease cannot make a healthy run look dead or let another runner take it. | `hardening.test.ts` › "the lease stays live while the runner waits, so nobody else can take the run" |
+| G17 | **No server detail reaches the tenant.** Error texts in the ledger, the API and the manifest carry an error code, never a server path, a storage reference or a runner's host name. | `hardening.test.ts` › "an unreadable source image: the ledger and the manifest name no server path", "a destination that refuses writes: the pause reason names no server path", "items carry no storage reference and no tenant ID", "a 409 for a held lease does not name the runner that holds it" |
 
 ### 6.3 What the design does not guarantee
 
@@ -310,6 +318,7 @@ At that size the ledger switches to chunk granularity: one row per chunk with a 
 - **Secrets by reference.** A connection holds a `secretRef` (for example `vault://acme/bucket`), resolved from a secret store by the worker at the moment of use. The API never returns secret values. On-premises, the secret store is the customer's own.
 - **Least privilege.** Loopr asks for write access to a prefix of the customer's storage only, and never deletes customer data.
 - **Safe naming.** Templates accept a fixed list of placeholders. Every value is cleaned (any character outside `A-Z a-z 0-9 . _ -` becomes `_`), so a serial number containing `../` cannot change the folder. Paths on both the source and destination side are resolved inside their root, or refused.
+- **Tenant-safe error texts.** What the ledger, the status API and the manifest say about a failure is a short reason with an error code. The file system's own message (which holds this server's paths), the internal storage reference and the name of the runner holding a lease go to the server log only.
 - **Outbound requests.** Customer-supplied URLs (ERP endpoints, webhooks) are resolved and refused if they point at private or internal networks, to prevent server-side request forgery. Deployments can add an allow-list.
 - **Audit.** Configuration changes, run starts and resumes are recorded with who did them. Regulated customers (AS9100, ISO 13485) get the manifest as evidence of what was delivered.
 
@@ -443,14 +452,15 @@ Each of these is a deliberate simplification. None weakens a guarantee in [6.2](
 
 1. **One runner per run, in the API process.** A run is executed by one runner with up to 16 images in flight, as a background task in the API server. There is no job queue and no worker pool.
 2. **Nothing picks up stalled runs automatically.** If the server stops, its runs keep their lease until it expires and then show as `stalled`. Someone must call resume; production has the scheduler do it.
-3. **The lease is renewed between items, not by a timer.** It is renewed after each planning page, after each finished item, and before finalizing. So the lease (60 s by default) must outlast the longest single upload. There is no fencing token. This is safe here only because every write is idempotent.
+3. **The lease is renewed at checkpoints, not by a timer.** It is renewed after each planning page, after each finished item, before finalizing, and before and during every retry wait. A long backoff therefore cannot expire it, but the lease (60 s by default) must still outlast the longest single upload. There is no fencing token. This is safe here only because every write is idempotent.
 4. **Every run is a full run.** It covers all records up to the frozen line. Existing objects are skipped, so a repeated run uploads nothing, but it still reads every record and checks every key. Incremental runs are proposed.
 5. **Starting a run uses the latest version.** There is no "active version" pointer and no way to disable a version yet.
 6. **The upload's checksum is not compared with the source's.** The checksum computed while writing is stored in the ledger and the manifest, but it is not checked against a `v2` reference's `sha256`. Proposed: compare them and fail the item on a mismatch.
 7. **The simulated bucket computes checksums by reading.** `stat` on the local folder reads the whole object, because a folder has no metadata. A real object store returns the checksum from metadata.
-8. **A crash during a write can leave a temporary file.** It is named `.<name>.<uuid>.tmp` beside the key and is never visible under the final key, but nothing removes it. Real object stores abort unfinished multipart uploads with a lifecycle rule.
+8. **A crash during a write can leave a temporary file.** It is named `.tmp-<uuid>` beside the key and is never visible under the final key, but nothing removes it. Real object stores abort unfinished multipart uploads with a lifecycle rule.
 9. **An image uploaded just before a crash shows as reused.** The resumed run finds it and records `reused: true` with that upload not counted in `attempts`. The object is correct; only the attempt count understates.
 10. **The simulated bucket is created on first write.** A real bucket must already exist, and a missing one would pause the run.
 11. **A key collision is found while planning, not on save.** Whether two images render to the same key depends on the data, so validation can only require `{image.id}`. A collision fails the run before any upload.
 12. **The ledger is per image and is never deleted.**
 13. **The sequence counter is assigned just before the insert**, with the late-commit weakness described in [6.3](#63-what-the-design-does-not-guarantee).
+14. **Status counts scan an index.** Each status request counts the run's ledger entries from an index, without reading the rows. That is still work in proportion to the run's size; production keeps counters on the run instead.

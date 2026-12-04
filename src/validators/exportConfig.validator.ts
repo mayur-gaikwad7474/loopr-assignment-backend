@@ -35,6 +35,7 @@ const prefix = z
     if (value.includes('..')) problem('must not contain ".."');
     if (value.startsWith('/') || value.endsWith('/')) problem('must not start or end with /');
     if (value.includes('//')) problem('must not contain "//"');
+    if (value.split('/').includes('.')) problem('must not contain a folder named "."');
   })
   .default('');
 

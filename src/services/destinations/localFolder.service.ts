@@ -4,16 +4,19 @@ import { mkdir, open, rename, stat, unlink, type FileHandle } from 'node:fs/prom
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import type { Destination, ObjectInfo } from '../../types/destination.types';
-import { DestinationUnavailableError } from '../../utils/errors';
+import { DestinationUnavailableError, errorCode, KeyRejectedError } from '../../utils/errors';
 import { isSafeFolderName, resolveInside } from '../../utils/safePath';
 
 function codeOf(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException | null)?.code;
 }
 
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+/**
+ * File system errors that are about one key, not about the bucket: a name that
+ * is too long, or a file or folder already in the key's way. Retrying them, or
+ * pausing the run for them, would never help.
+ */
+const KEY_ERROR_CODES = new Set(['ENAMETOOLONG', 'EEXIST', 'ENOTDIR', 'EISDIR', 'ENOTEMPTY']);
 
 /** Marks an error as coming from the destination side, as opposed to the source stream. */
 class DestinationWriteFailure {
@@ -28,6 +31,10 @@ class DestinationWriteFailure {
  * then renamed to the final key. A rename within one folder is atomic, so a reader
  * sees either the old object or the complete new one, never a partial file, and a
  * crash mid-write leaves nothing under the real key.
+ *
+ * Error messages name the key and an error code, never the file system's own
+ * text: that holds this server's absolute paths, and these messages reach the
+ * API. The original error is kept as `cause` for the server log.
  */
 export class LocalFolderDestination implements Destination {
   private readonly destRoot: string;
@@ -46,11 +53,11 @@ export class LocalFolderDestination implements Destination {
     // The bucket itself: missing means "nothing stored yet"; anything odd means unusable.
     try {
       const bucket = await stat(this.bucket);
-      if (!bucket.isDirectory()) throw this.unavailable('is not a folder');
+      if (!bucket.isDirectory()) throw this.unavailable('it is not a folder');
     } catch (error) {
       if (error instanceof DestinationUnavailableError) throw error;
       if (codeOf(error) === 'ENOENT') return null;
-      throw this.unavailable(describe(error));
+      throw this.unavailable(`it cannot be read (${errorCode(error)})`, error);
     }
 
     try {
@@ -59,7 +66,8 @@ export class LocalFolderDestination implements Destination {
     } catch (error) {
       const code = codeOf(error);
       if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-      throw this.unavailable(describe(error));
+      if (code === 'ENAMETOOLONG') throw this.rejected(key, error);
+      throw this.unavailable(`looking up ${JSON.stringify(key)} failed (${errorCode(error)})`, error);
     }
 
     // A folder has no stored checksum, so read the object once to compute it.
@@ -74,7 +82,7 @@ export class LocalFolderDestination implements Destination {
       return { sha256: hash.digest('hex'), sizeBytes };
     } catch (error) {
       if (codeOf(error) === 'ENOENT') return null; // replaced or removed while reading
-      throw this.unavailable(describe(error));
+      throw this.unavailable(`reading ${JSON.stringify(key)} failed (${errorCode(error)})`, error);
     }
   }
 
@@ -82,13 +90,14 @@ export class LocalFolderDestination implements Destination {
     let file: string;
     try {
       file = this.fileFor(key);
-      await this.ensureFolder(path.dirname(file));
+      await this.ensureFolder(key, path.dirname(file));
     } catch (error) {
       body.destroy();
       throw error;
     }
 
-    const temp = path.join(path.dirname(file), `.${path.basename(file)}.${randomUUID()}.tmp`);
+    // A short fixed-length name: the key's own file name may use the full length the file system allows.
+    const temp = path.join(path.dirname(file), `.tmp-${randomUUID()}`);
     let handle: FileHandle | undefined;
     try {
       handle = await open(temp, 'wx').catch((error: unknown) => {
@@ -108,8 +117,12 @@ export class LocalFolderDestination implements Destination {
       await handle.sync().catch((error: unknown) => {
         throw new DestinationWriteFailure(error);
       });
-      await handle.close();
+      // close() can report a write error that was held back until now.
+      const closing = handle;
       handle = undefined;
+      await closing.close().catch((error: unknown) => {
+        throw new DestinationWriteFailure(error);
+      });
       await rename(temp, file).catch((error: unknown) => {
         throw new DestinationWriteFailure(error);
       });
@@ -119,7 +132,8 @@ export class LocalFolderDestination implements Destination {
       await handle?.close().catch(() => undefined);
       await unlink(temp).catch(() => undefined);
       if (error instanceof DestinationWriteFailure) {
-        throw this.unavailable(`writing ${JSON.stringify(key)} failed: ${describe(error.cause)}`);
+        if (KEY_ERROR_CODES.has(codeOf(error.cause) ?? '')) throw this.rejected(key, error.cause);
+        throw this.unavailable(`writing ${JSON.stringify(key)} failed (${errorCode(error.cause)})`, error.cause);
       }
       throw error; // from the source stream: passed through unchanged
     }
@@ -128,22 +142,43 @@ export class LocalFolderDestination implements Destination {
   /** The absolute path for a key, or KeyOutsideRootError; DestinationUnavailableError for a bad root. */
   private fileFor(key: string): string {
     if (!isSafeFolderName(this.root)) {
-      throw this.unavailable(`connection root ${JSON.stringify(this.root)} is not one valid folder name`);
+      throw this.unavailable(`its root ${JSON.stringify(this.root)} is not one valid folder name`);
     }
     return resolveInside(this.destRoot, this.root, key);
   }
 
-  /** Creates the bucket and the key's folders. The bucket is created on first use (a simplification). */
-  private async ensureFolder(folder: string): Promise<void> {
+  /**
+   * Creates the key's folders, and with them the bucket on first use (a
+   * simplification). One call when all is well. When it fails because a name is
+   * too long or a file sits where a folder is needed, that is the key's problem
+   * if the bucket itself is usable, and a destination problem if it is not.
+   */
+  private async ensureFolder(key: string, folder: string): Promise<void> {
     try {
       await mkdir(folder, { recursive: true });
     } catch (error) {
-      throw this.unavailable(`cannot create folder for the object: ${describe(error)}`);
+      if (KEY_ERROR_CODES.has(codeOf(error) ?? '') && (await this.bucketIsUsable())) throw this.rejected(key, error);
+      throw this.unavailable(`creating the folder for ${JSON.stringify(key)} failed (${errorCode(error)})`, error);
     }
   }
 
-  private unavailable(reason: string): DestinationUnavailableError {
-    return new DestinationUnavailableError(`destination ${JSON.stringify(this.root)} is unavailable: ${reason}`);
+  /** True when the bucket folder exists or can be created. Only asked after a failure. */
+  private async bucketIsUsable(): Promise<boolean> {
+    try {
+      await mkdir(this.bucket, { recursive: true });
+      return (await stat(this.bucket)).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+
+  private unavailable(reason: string, cause?: unknown): DestinationUnavailableError {
+    return new DestinationUnavailableError(`destination ${JSON.stringify(this.root)} is unavailable: ${reason}`, { cause });
+  }
+
+  private rejected(key: string, cause: unknown): KeyRejectedError {
+    const why = codeOf(cause) === 'ENAMETOOLONG' ? 'a name in it is too long' : 'a file or folder is in its way';
+    return new KeyRejectedError(`the destination cannot store the key ${JSON.stringify(key)}: ${why} (${errorCode(cause)})`, { cause });
   }
 }
 

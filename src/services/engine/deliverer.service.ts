@@ -4,10 +4,13 @@ import { ExportItemModel } from '../../models/exportItem.model';
 import { ExportRunModel } from '../../models/exportRun.model';
 import type { Connection, ExportItem, ExportRun } from '../../types';
 import type { Destination, ObjectInfo } from '../../types/destination.types';
-import { DestinationUnavailableError, ImageNotFoundError, ImageUnavailableError, KeyOutsideRootError, NotFoundError } from '../../utils/errors';
+import {
+  describeForLog, DestinationUnavailableError, ImageNotFoundError, ImageRefUnsupportedError, ImageUnavailableError,
+  INTERNAL_ERROR_NOTE, KeyOutsideRootError, KeyRejectedError, LeaseLostError, NotFoundError, SimulatedCrash,
+} from '../../utils/errors';
 import { withRetry } from '../../utils/retry';
 import type { EngineDeps } from './engineDeps.service';
-import { renewLease } from './lease.service';
+import { renewLease, sleepHoldingLease } from './lease.service';
 
 /** The run's destination, built from the tenant's connection named in the config. */
 export async function destinationForRun(run: ExportRun, deps: EngineDeps): Promise<Destination> {
@@ -85,7 +88,10 @@ async function markSkipped(run: ExportRun, item: ExportItem, reason: string, err
     { tenantId: run.tenantId, _id: item._id, status: 'pending' },
     { $set: { status: 'skipped', reason, lastError: error.message } },
   );
-  deps.log('item.skipped', { tenantId: run.tenantId, runId: run._id, imageId: item.imageId, reason });
+  deps.log('item.skipped', {
+    tenantId: run.tenantId, runId: run._id, recordId: item.recordId, imageId: item.imageId, ref: item.ref, reason,
+    cause: describeForLog(error),
+  });
 }
 
 /** A try that ended in a temporary storage error still counts as an attempt. */
@@ -101,7 +107,19 @@ async function markFailed(run: ExportRun, item: ExportItem, error: Error, deps: 
     { tenantId: run.tenantId, _id: item._id, status: 'pending' },
     { $set: { status: 'failed', reason, lastError: error.message } },
   );
-  deps.log('item.failed', { tenantId: run.tenantId, runId: run._id, imageId: item.imageId, error: error.message });
+  deps.log('item.failed', {
+    tenantId: run.tenantId, runId: run._id, recordId: item.recordId, imageId: item.imageId, ref: item.ref,
+    error: error.message, cause: describeForLog(error),
+  });
+}
+
+/** Why an image can never be delivered as it is, or null if the error is not of that kind. */
+function permanentReason(error: unknown): string | null {
+  if (error instanceof ImageNotFoundError) return 'image_not_found';
+  if (error instanceof KeyOutsideRootError) return 'key_outside_root';
+  if (error instanceof KeyRejectedError) return 'key_rejected';
+  if (error instanceof ImageRefUnsupportedError) return 'unsupported_reference';
+  return null;
 }
 
 /** What happened to one item, as far as the run as a whole is concerned. */
@@ -112,61 +130,91 @@ type ItemOutcome =
   | { kind: 'failRun'; error: Error };                          // onMissingImage "fail"
 
 /**
+ * How many times in a row the destination may fail for one image, with a
+ * growing delay between the tries, before the run is paused.
+ */
+export const PAUSE_AFTER_DESTINATION_FAILURES = 3;
+
+/**
  * One image: look at the destination first, upload only if the object is absent
  * or different, then tick the ledger. A crash between upload and tick is safe:
  * the key is fixed, so a repeat finds the object and only ticks.
  *
- * Three kinds of failure get three treatments: a temporary storage error is
- * retried with backoff, then the item is failed; a missing image is skipped (or
- * fails the run, if the config says so); a destination error leaves the item
- * pending and is reported to the caller, which decides whether to pause.
+ * Each kind of failure gets its own treatment:
+ * - a temporary storage error is retried with backoff, then the item is failed;
+ * - an image that can never be delivered (missing, in an unknown format, or
+ *   with a key the destination cannot store) is skipped, or fails the run if
+ *   the config says so;
+ * - a destination error is retried on the same image with backoff. Only if it
+ *   persists is it reported to the caller, which pauses the run. The item stays
+ *   pending: the image is fine;
+ * - anything unexpected fails this one image, so the others still go through.
+ *
+ * Every wait keeps the lease alive, however long the configured delay.
  */
 async function deliverItem(run: ExportRun, item: ExportItem, destination: Destination, deps: EngineDeps): Promise<ItemOutcome> {
   const info = { runId: run._id, imageId: item.imageId, key: item.destKey };
-  try {
+  const sleep = (ms: number) => sleepHoldingLease(run.tenantId, run._id, ms, deps);
+
+  /** Opens the image and uploads it, retrying a temporary storage error. */
+  const upload = () => withRetry(
+    async () => {
+      try {
+        await deps.faults.hit('source.open', info);
+        const opened = await deps.images.open(run.tenantId, item.ref);
+        try {
+          await deps.faults.hit('destination.put', info);
+          return await destination.put(item.destKey, opened.stream);
+        } finally {
+          opened.stream.destroy(); // a no-op after a full read; frees the file handle if put never ran
+        }
+      } catch (error) {
+        if (error instanceof ImageUnavailableError) await countFailedAttempt(run, item, error);
+        throw error;
+      }
+    },
+    {
+      maxAttempts: run.config.retry.maxAttempts,
+      baseDelayMs: run.config.retry.baseDelayMs,
+      isRetryable: (e) => e instanceof ImageUnavailableError,
+      sleep,
+      random: deps.random,
+    },
+  );
+
+  /** One try at the whole item: look first, upload only if needed. */
+  const lookThenUpload = async (): Promise<{ stored: ObjectInfo; reused: boolean }> => {
     await deps.faults.hit('destination.stat', info);
     const existing = await destination.stat(item.destKey);
-    if (existing && existing.sha256 === (await sourceChecksum(run, item, deps))) {
-      await markDelivered(run, item, existing, true, deps);
-      return { kind: 'delivered' };
-    }
+    if (existing && existing.sha256 === (await sourceChecksum(run, item, deps))) return { stored: existing, reused: true };
+    return { stored: await upload(), reused: false };
+  };
 
-    const stored = await withRetry(
-      async () => {
-        try {
-          await deps.faults.hit('source.open', info);
-          const opened = await deps.images.open(run.tenantId, item.ref);
-          try {
-            await deps.faults.hit('destination.put', info);
-            return await destination.put(item.destKey, opened.stream);
-          } finally {
-            opened.stream.destroy(); // a no-op after a full read; frees the file handle if put never ran
-          }
-        } catch (error) {
-          if (error instanceof ImageUnavailableError) await countFailedAttempt(run, item, error);
-          throw error;
-        }
-      },
-      {
-        maxAttempts: run.config.retry.maxAttempts,
-        baseDelayMs: run.config.retry.baseDelayMs,
-        isRetryable: (e) => e instanceof ImageUnavailableError,
-        sleep: deps.sleep,
-        random: deps.random,
-      },
-    );
-
-    await deps.faults.hit('deliver.afterUpload', info);
-    await markDelivered(run, item, stored, false, deps);
+  try {
+    // A destination that fails is tried again on this same image after a delay,
+    // so a hiccup of a moment costs a short wait, not a paused run.
+    const { stored, reused } = await withRetry(lookThenUpload, {
+      maxAttempts: PAUSE_AFTER_DESTINATION_FAILURES,
+      baseDelayMs: run.config.retry.baseDelayMs,
+      isRetryable: (e) => e instanceof DestinationUnavailableError,
+      sleep,
+      random: deps.random,
+    });
+    if (!reused) await deps.faults.hit('deliver.afterUpload', info);
+    await markDelivered(run, item, stored, reused, deps);
     return { kind: 'delivered' };
   } catch (error) {
-    if (error instanceof ImageNotFoundError || error instanceof KeyOutsideRootError) {
-      const reason = error instanceof ImageNotFoundError ? 'image_not_found' : 'key_outside_root';
+    // The process is gone, or the run is no longer ours: stop, touch nothing.
+    if (error instanceof SimulatedCrash || error instanceof LeaseLostError) throw error;
+
+    const reason = permanentReason(error);
+    if (reason) {
       if (run.config.onMissingImage === 'fail') {
-        await markFailed(run, item, error, deps, reason);
-        return { kind: 'failRun', error };
+        await markFailed(run, item, error as Error, deps, reason);
+        const why = `image ${item.imageId} of record ${item.recordId} cannot be exported: ${(error as Error).message}`;
+        return { kind: 'failRun', error: new Error(why, { cause: error }) };
       }
-      await markSkipped(run, item, reason, error, deps);
+      await markSkipped(run, item, reason, error as Error, deps);
       return { kind: 'settled' };
     }
     if (error instanceof ImageUnavailableError) {
@@ -175,15 +223,23 @@ async function deliverItem(run: ExportRun, item: ExportItem, destination: Destin
     }
     if (error instanceof DestinationUnavailableError) {
       // The item stays pending with its attempts unchanged: the image is fine.
-      deps.log('item.destinationUnavailable', { tenantId: run.tenantId, runId: run._id, imageId: item.imageId, error: error.message });
+      deps.log('item.destinationUnavailable', {
+        tenantId: run.tenantId, runId: run._id, imageId: item.imageId, error: error.message, cause: describeForLog(error),
+      });
       return { kind: 'destinationDown', error };
     }
-    throw error; // SimulatedCrash, LeaseLostError and anything unexpected
+
+    // A surprise about this one image. The ledger gets a neutral note (it is
+    // shown to the tenant); the server log gets the real cause. If the database
+    // itself is the problem, this write fails too and the run stops, resumable.
+    deps.log('item.unexpectedError', {
+      tenantId: run.tenantId, runId: run._id, recordId: item.recordId, imageId: item.imageId,
+      cause: describeForLog(error), stack: error instanceof Error ? error.stack : undefined,
+    });
+    await markFailed(run, item, new Error(INTERNAL_ERROR_NOTE), deps, 'internal_error');
+    return { kind: 'settled' };
   }
 }
-
-/** Destination failures in a row, with no delivery in between, that pause the run. */
-export const PAUSE_AFTER_DESTINATION_FAILURES = 3;
 
 async function pauseRun(run: ExportRun, error: DestinationUnavailableError, deps: EngineDeps): Promise<void> {
   const pauseReason = `destination unavailable: ${error.message}`;
@@ -206,15 +262,14 @@ async function failRun(run: ExportRun, error: Error, deps: EngineDeps): Promise<
  * Copies every pending item of the run, `config.concurrency` at a time.
  * Works from the stored run, not the caller's copy.
  *
- * - Three destination failures in a row pause the run: the cause is one broken
- *   destination, not many broken images, so no item is marked failed.
- * - A missing image with `onMissingImage: "fail"` fails the run.
- * - Otherwise the pass repeats while items a destination error left pending
- *   remain, so a short destination hiccup costs nothing.
+ * - A destination that keeps failing for one image, across its delayed retries,
+ *   pauses the run: the cause is one broken destination, not many broken
+ *   images, so no item is marked failed.
+ * - An image that can never be delivered, with `onMissingImage: "fail"`, fails the run.
  *
  * When the run stops, the other workers finish the item in hand and take no new
- * one. An unexpected error (or a crash) is rethrown after that, as a process
- * death would stop everything.
+ * one. A crash or a lost lease is rethrown after that, as a process death would
+ * stop everything.
  */
 export async function deliver(run: ExportRun, deps: EngineDeps): Promise<'done' | 'paused' | 'failed'> {
   const current = await ExportRunModel.findOne({ tenantId: run.tenantId, _id: run._id }).lean<ExportRun>();
@@ -234,54 +289,42 @@ export async function deliver(run: ExportRun, deps: EngineDeps): Promise<'done' 
     return 'paused';
   }
 
-  // Shared by every worker and every pass: reset only by a delivery.
-  let failuresInARow = 0;
   let stop: { outcome: 'paused' | 'failed'; error: Error } | null = null;
+  let crashed = false;
+  const next = pendingItems(current, deps.pageSize);
 
-  for (;;) {
-    const next = pendingItems(current, deps.pageSize);
-    let leftPending = false;
-    let crashed = false;
-
-    const worker = async (): Promise<void> => {
-      while (!stop && !crashed) {
-        const item = await next();
-        if (!item) return;
-        const outcome = await deliverItem(current, item, destination, deps);
-        if (outcome.kind === 'delivered') failuresInARow = 0;
-        if (outcome.kind === 'destinationDown') {
-          leftPending = true;
-          failuresInARow += 1;
-          if (failuresInARow >= PAUSE_AFTER_DESTINATION_FAILURES) stop ??= { outcome: 'paused', error: outcome.error };
-        }
-        if (outcome.kind === 'failRun') stop ??= { outcome: 'failed', error: outcome.error };
-        // A checkpoint after every finished item. A runner whose lease was taken
-        // over stops here with LeaseLostError.
-        await renewLease(current.tenantId, current._id, deps);
-      }
-    };
-
-    const workers = Array.from({ length: current.config.concurrency }, () =>
-      worker().catch((error: unknown) => {
-        crashed = true;
-        throw error;
-      }),
-    );
-    const results = await Promise.allSettled(workers);
-    const failure = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-    if (failure) throw failure.reason;
-
-    // `stop` is set inside the workers; TypeScript cannot see that.
-    const stopped = stop as { outcome: 'paused' | 'failed'; error: Error } | null;
-    if (stopped?.outcome === 'failed') {
-      await failRun(current, stopped.error, deps);
-      return 'failed';
+  const worker = async (): Promise<void> => {
+    while (!stop && !crashed) {
+      const item = await next();
+      if (!item) return;
+      const outcome = await deliverItem(current, item, destination, deps);
+      if (outcome.kind === 'destinationDown') stop ??= { outcome: 'paused', error: outcome.error };
+      if (outcome.kind === 'failRun') stop ??= { outcome: 'failed', error: outcome.error };
+      // A checkpoint after every finished item. A runner whose lease was taken
+      // over stops here with LeaseLostError.
+      await renewLease(current.tenantId, current._id, deps);
     }
-    if (stopped?.outcome === 'paused') {
-      await pauseRun(current, stopped.error as DestinationUnavailableError, deps);
-      return 'paused';
-    }
-    if (!leftPending) break;
+  };
+
+  const workers = Array.from({ length: current.config.concurrency }, () =>
+    worker().catch((error: unknown) => {
+      crashed = true;
+      throw error;
+    }),
+  );
+  const results = await Promise.allSettled(workers);
+  const failure = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failure) throw failure.reason;
+
+  // `stop` is set inside the workers; TypeScript cannot see that.
+  const stopped = stop as { outcome: 'paused' | 'failed'; error: Error } | null;
+  if (stopped?.outcome === 'failed') {
+    await failRun(current, stopped.error, deps);
+    return 'failed';
+  }
+  if (stopped?.outcome === 'paused') {
+    await pauseRun(current, stopped.error as DestinationUnavailableError, deps);
+    return 'paused';
   }
 
   deps.log('deliver.done', { tenantId: current.tenantId, runId: current._id });

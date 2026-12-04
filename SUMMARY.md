@@ -10,10 +10,10 @@ One scenario, end to end: **inspection images copied into a customer's object st
 | Selection and naming | Filters by workspace, session, date range, result, defect type and image kind. A key template with a fixed list of placeholders; values are cleaned so they cannot leave the folder. |
 | Old and new storage | One resolver for both reference formats; a missing image and a temporary storage error are told apart. |
 | The run | Freezes its scope at start (records arriving later belong to the next run), plans a per-image ledger page by page, delivers with bounded concurrency, and writes a manifest last. Memory does not grow with the size of the export. |
-| Reliability | Checks before every upload, so a repeat is harmless. Temporary errors are retried with backoff and jitter; a missing image is skipped (or fails the run, if configured). Three destination failures in a row pause the run without failing any image. A lease ensures one runner per run; a killed run resumes from the ledger. |
+| Reliability | Checks before every upload, so a repeat is harmless. Temporary errors are retried with backoff and jitter; a missing image is skipped (or fails the run, if configured). A destination that fails is retried on the same image with a growing delay; if it keeps failing, the run pauses without failing any image. One bad record, image or key never stops the others. A lease ensures one runner per run; a killed run resumes from the ledger. |
 | API | Save and list exports; start, list, inspect and resume runs; per-image detail. The tenant is taken from the URL, standing in for authentication. |
 | Demo | `npm run demo` seeds data, runs both samples, kills a run in a child process with `SIGKILL`, and resumes it, printing counts before and after. |
-| Tests | 368 automated tests in 17 files, against MongoDB in Docker, with an injected clock and fault injector so no test waits for real time. The headline test crashes a run between an upload and its ledger entry, resumes it on another runner, and checks that the files and manifest equal an uninterrupted run and that each image was uploaded once. |
+| Tests | 400 automated tests in 19 files, against MongoDB in Docker, with an injected clock and fault injector so no test waits for real time. The headline test crashes a run between an upload and its ledger entry, resumes it on another runner, and checks that the files and manifest equal an uninterrupted run and that each image was uploaded once. |
 | Design | [DESIGN.md](DESIGN.md) covers the whole platform and all three scenarios (images, hourly CSV, ERP events), each guarantee with the test that proves it, and the plan for changing an existing export. |
 
 ## What was simplified or left out
@@ -24,7 +24,7 @@ One scenario, end to end: **inspection images copied into a customer's object st
 
 - One runner per run, inside the API process. There is no job queue or worker pool.
 - Nothing picks up stalled runs automatically; someone must call resume.
-- The lease is renewed between images, not by a timer, and has no fencing token.
+- The lease is renewed between images and during retry waits, not by a timer, and has no fencing token.
 - Every run covers all records up to its frozen line. Existing objects are skipped, so repeats upload nothing, but every record is still read and every key checked.
 - The upload's checksum is stored but not compared with a new-style reference's checksum.
 - A crash during a write can leave a hidden temporary file in the bucket.

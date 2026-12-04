@@ -10,7 +10,7 @@ import {
 import { LocalFolderDestination } from '../src/services/destinations/localFolder.service';
 import type { Connection } from '../src/types';
 import type { Destination } from '../src/types/destination.types';
-import { DestinationUnavailableError, KeyOutsideRootError } from '../src/utils/errors';
+import { DestinationUnavailableError, KeyOutsideRootError, KeyRejectedError } from '../src/utils/errors';
 
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const body = (bytes: Buffer) => Readable.from([bytes]);
@@ -122,14 +122,16 @@ describe('safe writes', () => {
     }
     const writing = dest.put('S-101/slow.jpg', Readable.from(slowSource()));
 
-    // Wait until the first half has reached the disk under a temporary name.
-    for (let i = 0; i < 100 && (await listFiles(bucket)).length === 0; i++) {
+    // Wait until the first half has reached the disk under a temporary name. The
+    // loop ends as soon as the file shows; the high limit only guards against
+    // hanging, so a busy machine cannot make this test fail.
+    for (let i = 0; i < 20_000 && (await listFiles(bucket)).length === 0; i++) {
       await new Promise((resolve) => setImmediate(resolve));
     }
     const during = await listFiles(bucket);
     expect(during).toHaveLength(1);
     expect(during[0]).not.toBe('S-101/slow.jpg');
-    expect(during[0]).toMatch(/^S-101\/\.slow\.jpg\..+\.tmp$/);
+    expect(during[0]).toMatch(/^S-101\/\.tmp-[0-9a-f-]{36}$/);
     expect(await dest.stat('S-101/slow.jpg')).toBeNull();
 
     release();
@@ -177,6 +179,49 @@ describe('keys that try to leave the root raise KeyOutsideRootError', () => {
   });
 });
 
+describe('a key the destination cannot store raises KeyRejectedError, not DestinationUnavailableError', () => {
+  it('a folder is in the way of the final key; the temporary file is removed', async () => {
+    await mkdir(path.join(bucket, 'taken.jpg', 'inner'), { recursive: true });
+    await writeFile(path.join(bucket, 'taken.jpg', 'inner', 'f'), 'x');
+    await expect(dest.put('taken.jpg', body(Buffer.from('x')))).rejects.toBeInstanceOf(KeyRejectedError);
+    expect(await listFiles(bucket)).toEqual(['taken.jpg/inner/f']);
+  });
+
+  it('a file is in the way of one of the key\'s folders', async () => {
+    await dest.put('reports', body(Buffer.from('a file named reports')));
+    await expect(dest.put('reports/2026/x.jpg', body(Buffer.from('x')))).rejects.toBeInstanceOf(KeyRejectedError);
+    expect(await dest.stat('reports/2026/x.jpg')).toBeNull();
+    expect(await listFiles(bucket)).toEqual(['reports']);
+  });
+
+  it('a folder name or a file name longer than the file system allows', async () => {
+    const long = 'n'.repeat(300);
+    await expect(dest.put(`${long}/x.jpg`, body(Buffer.from('x')))).rejects.toBeInstanceOf(KeyRejectedError);
+    await expect(dest.put(`a/${long}.jpg`, body(Buffer.from('x')))).rejects.toBeInstanceOf(KeyRejectedError);
+    await expect(dest.stat(`a/${long}.jpg`)).rejects.toBeInstanceOf(KeyRejectedError);
+    expect(await listFiles(bucket)).toEqual([]);
+  });
+
+  it('the message names the key and a code, never a server path', async () => {
+    const error = (await dest.put(`${'n'.repeat(300)}/x.jpg`, body(Buffer.from('x'))).then(() => null, (e: unknown) => e)) as Error;
+    expect(error.message).toContain('ENAMETOOLONG');
+    expect(error.message).not.toContain(destRoot);
+  });
+
+  it('a file name as long as the file system allows is stored: the temporary name does not add to it', async () => {
+    const name = `${'n'.repeat(251)}.jpg`; // 255 bytes, the usual limit
+    const stored = await dest.put(`S-101/${name}`, body(Buffer.from('fits')));
+    expect(stored.sizeBytes).toBe(4);
+    expect(await listFiles(bucket)).toEqual([`S-101/${name}`]);
+  });
+
+  it('the destination still works for other keys afterwards', async () => {
+    await dest.put('blocker', body(Buffer.from('x')));
+    await expect(dest.put('blocker/child.jpg', body(Buffer.from('x')))).rejects.toBeInstanceOf(KeyRejectedError);
+    await expect(dest.put('fine/child.jpg', body(Buffer.from('ok')))).resolves.toMatchObject({ sizeBytes: 2 });
+  });
+});
+
 describe('a destination that cannot be used raises DestinationUnavailableError', () => {
   it('the bucket root is a file', async () => {
     await writeFile(bucket, 'not a folder');
@@ -190,11 +235,12 @@ describe('a destination that cannot be used raises DestinationUnavailableError',
     await expect(bad.stat('x.jpg')).rejects.toBeInstanceOf(DestinationUnavailableError);
   });
 
-  it('a folder is in the way of the final key; the temporary file is removed', async () => {
-    await mkdir(path.join(bucket, 'taken.jpg', 'inner'), { recursive: true });
-    await writeFile(path.join(bucket, 'taken.jpg', 'inner', 'f'), 'x');
-    await expect(dest.put('taken.jpg', body(Buffer.from('x')))).rejects.toBeInstanceOf(DestinationUnavailableError);
-    expect(await listFiles(bucket)).toEqual(['taken.jpg/inner/f']);
+  it('an unusable destination names an error code, never a server path', async () => {
+    await writeFile(bucket, 'not a folder');
+    const error = (await dest.put('x.jpg', body(Buffer.from('x'))).then(() => null, (e: unknown) => e)) as Error;
+    expect(error.message).not.toContain(destRoot);
+    expect(error.message).toMatch(/\(E[A-Z]+\)/);
+    expect((error as { cause?: unknown }).cause).toBeInstanceOf(Error); // the full story, for the server log
   });
 
   // Root ignores file permissions, so this cannot be tested inside the Docker container.
