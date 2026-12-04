@@ -435,6 +435,7 @@ A changed path, format or payload is a breaking change to a contract, so it is n
 | Manifest written last; status and item listing from the ledger | | Metrics and alerts (the prototype logs JSON events only) |
 | HTTP API: save, list, start, status, items, resume; CORS for one origin | | |
 | Command-line tools: key preview for a config, read one image, copy one image, plan a run | | |
+| `npm run demo`: both samples, then a run killed with `SIGKILL` in a child process and resumed | | |
 
 ### 12.2 Where the prototype differs from the design
 
