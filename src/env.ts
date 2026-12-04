@@ -6,6 +6,7 @@ export interface Env {
   port: number;
   storageRoot: string;
   destRoot: string;
+  corsOrigin: string;
 }
 
 /**
@@ -24,5 +25,6 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     port,
     storageRoot: path.resolve(source.STORAGE_ROOT ?? './data/storage'),
     destRoot: path.resolve(source.DEST_ROOT ?? './data/destinations'),
+    corsOrigin: source.CORS_ORIGIN ?? 'http://localhost:5173',
   };
 }

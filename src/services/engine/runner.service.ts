@@ -86,24 +86,20 @@ async function releaseAndLoad(tenantId: string, runId: string, deps: EngineDeps)
 }
 
 /**
- * Plans, delivers and finalizes a run. Starting and resuming are the same call:
- * every step works from the stored state and skips what is already done.
+ * Puts a run that stopped short back to work, for a caller that holds its
+ * lease: a `paused` run goes back to delivering, and a `completed_with_errors`
+ * run gets its `failed` items back as `pending`. Skipped items stay skipped;
+ * their image does not exist. Any other run is returned unchanged, as is a
+ * `completed_with_errors` run with nothing to retry.
  *
- * The lease comes first, so only one runner works on a run at a time
- * (LeaseHeldError otherwise). An unexpected error, a SimulatedCrash or a
- * LeaseLostError is rethrown with the lease left in place: it expires, and the
- * next runner resumes from the ledger, as it would after a real process death.
- *
- * Resuming also covers the two ways a run can stop short: a `paused` run goes
- * back to delivering, and a `completed_with_errors` run tries its `failed`
- * items again. Skipped items stay skipped; their image does not exist.
+ * Doing it twice changes nothing. The API calls it before answering a resume,
+ * so a client polling straight after the 202 never sees the old final status.
  */
-export async function executeRun(tenantId: string, runId: string, deps: EngineDeps): Promise<ExportRun> {
-  let run = await acquireLease(tenantId, runId, deps);
-  if (run.status === 'succeeded' || run.status === 'failed') return releaseAndLoad(tenantId, runId, deps);
+export async function reopenRun(tenantId: string, runId: string, deps: EngineDeps): Promise<ExportRun> {
+  let run = await loadRun(tenantId, runId);
 
   if (run.status === 'completed_with_errors') {
-    if (!(await reopenFailedItems(run, deps))) return releaseAndLoad(tenantId, runId, deps);
+    if (!(await reopenFailedItems(run, deps))) return run;
     run = await loadRun(tenantId, runId);
   }
 
@@ -115,6 +111,26 @@ export async function executeRun(tenantId: string, runId: string, deps: EngineDe
     deps.log('run.resumed', { tenantId, runId });
     run = await loadRun(tenantId, runId);
   }
+  return run;
+}
+
+/**
+ * Plans, delivers and finalizes a run. Starting and resuming are the same call:
+ * every step works from the stored state and skips what is already done.
+ *
+ * The lease comes first, so only one runner works on a run at a time
+ * (LeaseHeldError otherwise). An unexpected error, a SimulatedCrash or a
+ * LeaseLostError is rethrown with the lease left in place: it expires, and the
+ * next runner resumes from the ledger, as it would after a real process death.
+ *
+ * Resuming also covers the two ways a run can stop short (see reopenRun).
+ */
+export async function executeRun(tenantId: string, runId: string, deps: EngineDeps): Promise<ExportRun> {
+  let run = await acquireLease(tenantId, runId, deps);
+  if (run.status === 'succeeded' || run.status === 'failed') return releaseAndLoad(tenantId, runId, deps);
+
+  run = await reopenRun(tenantId, runId, deps);
+  if (run.status === 'completed_with_errors') return releaseAndLoad(tenantId, runId, deps); // nothing to retry
 
   if (!run.planCursor.done) {
     await plan(run, deps);

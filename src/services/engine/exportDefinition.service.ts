@@ -43,6 +43,17 @@ export async function saveDefinition(tenantId: string, input: unknown): Promise<
   }
 }
 
+/** The newest version of each of the tenant's exports, sorted by name. */
+export async function listDefinitions(tenantId: string): Promise<Array<{ name: string; version: number; createdAt: Date }>> {
+  return ExportDefinitionModel.aggregate<{ name: string; version: number; createdAt: Date }>([
+    { $match: { tenantId } },
+    { $sort: { name: 1, version: -1 } },
+    { $group: { _id: '$name', version: { $first: '$version' }, createdAt: { $first: '$createdAt' } } },
+    { $sort: { _id: 1 } },
+    { $project: { _id: 0, name: '$_id', version: '$version', createdAt: '$createdAt' } },
+  ]);
+}
+
 /** The newest version of an export, for this tenant only. */
 export async function getLatestDefinition(tenantId: string, name: string): Promise<ExportDefinition> {
   const definition = await ExportDefinitionModel.findOne({ tenantId, name })
