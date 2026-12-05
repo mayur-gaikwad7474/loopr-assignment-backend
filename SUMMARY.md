@@ -14,6 +14,7 @@ One scenario, end to end: **inspection images copied into a customer's object st
 | API | Save and list exports; start, list, inspect and resume runs; per-image detail. The tenant is taken from the URL, standing in for authentication. |
 | Demo | `npm run demo` seeds data, runs both samples, kills a run in a child process with `SIGKILL`, and resumes it, printing counts before and after. |
 | Tests | 400 automated tests in 19 files, against MongoDB in Docker, with an injected clock and fault injector so no test waits for real time. The headline test crashes a run between an upload and its ledger entry, resumes it on another runner, and checks that the files and manifest equal an uninterrupted run and that each image was uploaded once. |
+| Video | A [9½-minute walkthrough](https://drive.google.com/file/d/1uQdUujSGxTJHNtFkn8VvbhFXYKFsOWvi/view?usp=sharing) of the architecture, one export from start to finish, and how each kind of failure is handled, for technical and non-technical viewers. |
 | Design | [DESIGN.md](DESIGN.md) covers the whole platform and all three scenarios (images, hourly CSV, ERP events), each guarantee with the test that proves it, and the plan for changing an existing export. |
 
 ## What was simplified or left out

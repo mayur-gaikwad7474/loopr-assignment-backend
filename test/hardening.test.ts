@@ -470,6 +470,23 @@ describe('finding 13: HTTP errors that are not about the body', () => {
     const res = await request(app).post(`${api}/exports`).send({ name: 'x', padding: 'p'.repeat(1_100_000) }).expect(413);
     expect(res.body.error.code).toBe('payload_too_large');
   });
+
+  it('a body in an encoding the API cannot decode answers 415 and saves nothing', async () => {
+    const { app } = makeApp();
+    const res = await request(app)
+      .post(`${api}/exports`)
+      .set('Content-Type', 'application/json')
+      .set('Content-Encoding', 'x-unknown')
+      .send(JSON.stringify(config('encoded-export', 'ws-plant-1')))
+      .expect(415);
+    expect(res.body.error).toEqual({
+      code: 'unsupported_media_type',
+      message: 'the request body uses an encoding that is not supported',
+      details: [],
+    });
+    const list = await request(app).get(`${api}/exports`).expect(200);
+    expect(list.body.exports.map((e: { name: string }) => e.name)).not.toContain('encoded-export');
+  });
 });
 
 describe('finding 14: resuming a run that cannot be resumed', () => {
