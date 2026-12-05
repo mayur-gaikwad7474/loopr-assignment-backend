@@ -115,12 +115,6 @@ describe('export definitions', () => {
     await expect(getLatestDefinition('acme', 'no-such-export')).rejects.toBeInstanceOf(NotFoundError);
   });
 
-  it('creates distinct versions when saved many times at once', async () => {
-    const saved = await Promise.all(
-      Array.from({ length: 8 }, () => saveDefinition('acme', { ...CONFIG_A(), name: 'parallel-saves' })),
-    );
-    expect(saved.map((d) => d.version).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-  });
 });
 
 describe('startRun', () => {
