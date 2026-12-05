@@ -51,13 +51,13 @@ In order of value:
 
 ## Hours spent
 
-> **To fill in:** the brief asks for the hours spent. Replace the blanks below with your own numbers before submitting.
+About 12.5 hours: 2.5 hours a day over five days.
 
 | Day | Work | Hours |
 |---|---|---|
-| 1 | Project setup, data model and seed, config shape, selection, key template | _ |
-| 2 | Image resolver, destination, plan, deliver, finalize, crash and resume | _ |
-| 3 | Retries, missing images, pause, full validation, versions, API | _ |
-| 4 | Design document | _ |
-| 5 | Demo, README, summary, checking everything on a clean copy | _ |
-| | **Total** | _ |
+| 1 | Project setup, data model and seed, config shape, selection, key template | 2.5 |
+| 2 | Image resolver, destination, plan, deliver, finalize, crash and resume | 2.5 |
+| 3 | Retries, missing images, pause, full validation, versions, API | 2.5 |
+| 4 | Design document | 2.5 |
+| 5 | Demo, README, summary, checking everything on a clean copy | 2.5 |
+| | **Total** | **12.5** |
