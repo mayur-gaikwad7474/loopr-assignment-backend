@@ -45,14 +45,13 @@ export async function startRun(tenantId: string, definitionName: string, deps: E
     createdAt: deps.now(),
     finishedAt: null,
   };
-  await ExportRunModel.create(run);
+
+  const created = await ExportRunModel.create(run);
   deps.log('run.started', {
-    tenantId, runId: run._id, export: definition.name, version: definition.version, maxSeq,
+    tenantId, runId: created._id, export: definition.name, version: definition.version, maxSeq,
   });
 
-  const stored = await ExportRunModel.findOne({ tenantId, _id: run._id }).lean<ExportRun>();
-  if (!stored) throw new Error(`run ${run._id} vanished right after it was created`);
-  return stored;
+  return created.toObject();
 }
 
 async function loadRun(tenantId: string, runId: string): Promise<ExportRun> {
