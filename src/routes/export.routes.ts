@@ -1,11 +1,15 @@
 import { Router } from 'express';
-import { createExport, listExports } from '../controllers/export.controller';
-import type { runController } from '../controllers/run.controller';
+import * as exportController from '../controllers/export.controller';
+import * as runController from '../controllers/run.controller';
+import { tenantMiddleware } from '../middlewares/tenant.middleware';
 
-export function exportRoutes(runs: ReturnType<typeof runController>): Router {
-  const router = Router({ mergeParams: true });
-  router.post('/', createExport);
-  router.get('/', listExports);
-  router.post('/:name/runs', runs.start);
-  return router;
-}
+// Mounted at /tenants/:tenantId/exports: mergeParams lets the tenant middleware see :tenantId.
+const router = Router({ mergeParams: true });
+
+router.use(tenantMiddleware);
+
+router.post('/', exportController.createExport);
+router.get('/', exportController.listExports);
+router.post('/:name/runs', runController.startRun);
+
+export default router;

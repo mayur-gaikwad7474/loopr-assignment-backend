@@ -3,7 +3,8 @@ import { isDbConnected } from './db';
 import { loadEnv } from './env';
 import { corsMiddleware } from './middlewares/cors.middleware';
 import { errorMiddleware, notFoundHandler } from './middlewares/error.middleware';
-import { apiRoutes } from './routes/index.routes';
+import type { EngineContext } from './controllers/requestContext';
+import apiRoutes from './routes/index.routes';
 import { defaultDeps, type EngineDeps } from './services/engine/engineDeps.service';
 import { createBackgroundTasks, type BackgroundTasks } from './utils/backgroundTasks';
 
@@ -28,6 +29,8 @@ export function createApp(options: AppOptions = {}): express.Express {
   const corsOrigin = options.corsOrigin ?? env!.corsOrigin;
 
   const app = express();
+  const engine: EngineContext = { deps, background };
+  app.locals.engine = engine;
   app.use(corsMiddleware(corsOrigin));
   app.use(express.json({ limit: '1mb' }));
 
@@ -39,7 +42,7 @@ export function createApp(options: AppOptions = {}): express.Express {
     });
   });
 
-  app.use('/api', apiRoutes({ deps, background }));
+  app.use('/api', apiRoutes);
   app.use(notFoundHandler);
   app.use(errorMiddleware(deps.log));
   return app;

@@ -1,14 +1,25 @@
 import type { Request, Response } from 'express';
-import { tenantOf } from '../middlewares/tenant.middleware';
-import { listDefinitions, saveDefinition } from '../services/engine/exportDefinition.service';
+import * as exportDefinitionService from '../services/engine/exportDefinition.service';
+import { requireTenantId } from './requestContext';
 
-/** POST /exports: validates and saves a config as the next version. 201, or 400 with every error. */
-export async function createExport(req: Request, res: Response): Promise<void> {
-  const definition = await saveDefinition(tenantOf(res), req.body);
+/**
+ * POST /exports
+ * Validates and saves a config as the next version. 201, or 400 with every error.
+ * The service validates the body: its checks need the database, and scripts save
+ * definitions without going through this controller.
+ */
+export const createExport = async (req: Request, res: Response): Promise<void> => {
+  const tenantId = requireTenantId(res);
+  const definition = await exportDefinitionService.saveDefinition(tenantId, req.body);
   res.status(201).json({ name: definition.name, version: definition.version });
-}
+};
 
-/** GET /exports: the latest version of each saved export. */
-export async function listExports(_req: Request, res: Response): Promise<void> {
-  res.json({ exports: await listDefinitions(tenantOf(res)) });
-}
+/**
+ * GET /exports
+ * The latest version of each saved export.
+ */
+export const listExports = async (_req: Request, res: Response): Promise<void> => {
+  const tenantId = requireTenantId(res);
+  const exports = await exportDefinitionService.listDefinitions(tenantId);
+  res.json({ exports });
+};

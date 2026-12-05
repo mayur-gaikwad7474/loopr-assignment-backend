@@ -3,7 +3,8 @@ import { ExportItemModel } from '../../models/exportItem.model';
 import { ExportRunModel } from '../../models/exportRun.model';
 import { InspectionRecordModel } from '../../models/inspectionRecord.model';
 import type { ExportRun } from '../../types';
-import { describeForLog, INTERNAL_ERROR_NOTE, LeaseLostError, NotFoundError, SimulatedCrash } from '../../utils/errors';
+import type { BackgroundTasks } from '../../utils/backgroundTasks';
+import { describeForLog, INTERNAL_ERROR_NOTE, LeaseLostError, NotFoundError, RunNotResumableError, SimulatedCrash } from '../../utils/errors';
 import { deliver } from './deliverer.service';
 import type { EngineDeps } from './engineDeps.service';
 import { getLatestDefinition } from './exportDefinition.service';
@@ -178,4 +179,37 @@ async function noteUnexpectedError(tenantId: string, runId: string, error: unkno
   } catch {
     // Nothing more can be done here.
   }
+}
+
+/**
+ * Takes the run's lease, then executes it in the background, and returns at
+ * once: a run can last hours, and a request should not stay open that long.
+ *
+ * The lease is taken before returning so the caller learns about 404 and 409
+ * now, not in a log. Each call is its own runner (the process's ID plus a
+ * suffix), so two resumes of the same run in one process cannot both proceed.
+ * The background execution continues as that runner, so it keeps the lease.
+ *
+ * A paused or partly failed run is reopened before returning too, so a client
+ * that polls straight after the 202 sees it working, not its old final status.
+ *
+ * A run with nothing left to do (succeeded, failed, or completed with only
+ * skipped images) is refused with RunNotResumableError: answering 202 would
+ * promise work that never happens.
+ */
+export async function launchRun(tenantId: string, runId: string, deps: EngineDeps, background: BackgroundTasks): Promise<void> {
+  const runner: EngineDeps = { ...deps, runnerId: `${deps.runnerId}/${randomUUID().slice(0, 8)}` };
+  await acquireLease(tenantId, runId, runner);
+  let run;
+  try {
+    run = await reopenRun(tenantId, runId, runner);
+  } catch (error) {
+    await releaseLease(tenantId, runId, runner);
+    throw error;
+  }
+  if (run.status !== 'planning' && run.status !== 'delivering') {
+    await releaseLease(tenantId, runId, runner);
+    throw new RunNotResumableError(`run ${runId} is ${run.status}: there is nothing to resume`);
+  }
+  background.run(() => executeRun(tenantId, runId, runner), { tenantId, runId, runnerId: runner.runnerId });
 }

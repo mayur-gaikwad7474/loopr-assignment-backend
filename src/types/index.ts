@@ -64,8 +64,10 @@ export interface RunProgress {
   runId: string; status: RunStatus; stalled: boolean;
   definitionName: string; definitionVersion: number;
   boundary: { maxSeq: number };
-  counts: { planned: number; pending: number; delivered: number;
-            skipped: number; failed: number; reused: number };
+  counts: {
+    planned: number; pending: number; delivered: number;
+    skipped: number; failed: number; reused: number
+  };
   pauseReason: string | null; lastError: string | null;
   createdAt: Date; finishedAt: Date | null;
 }

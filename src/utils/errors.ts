@@ -1,3 +1,4 @@
+import type { z } from 'zod';
 import type { ConfigError } from '../types';
 
 /** The image reference points to nothing. Permanent, for one item. */
@@ -52,6 +53,14 @@ export class ValidationError extends Error {
   constructor(errors: ConfigError[], message = 'The export configuration is invalid') {
     super(message);
     this.errors = errors;
+  }
+
+  /** One error per Zod issue, its path joined with dots: `status`, `source.workspaceIds.0`. */
+  static fromZodIssues(issues: readonly z.core.$ZodIssue[], message?: string): ValidationError {
+    return new ValidationError(
+      issues.map((issue) => ({ path: issue.path.map(String).join('.'), message: issue.message })),
+      message,
+    );
   }
 }
 

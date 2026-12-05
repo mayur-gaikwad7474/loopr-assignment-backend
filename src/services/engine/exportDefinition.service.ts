@@ -4,9 +4,6 @@ import type { ExportDefinition } from '../../types';
 import { NotFoundError, ValidationError } from '../../utils/errors';
 import { validateConfig } from '../configValidation.service';
 
-const DUPLICATE_KEY = 11000;
-const MAX_SAVE_ATTEMPTS = 20;
-
 /**
  * Validates a config and saves it as the next version of its name, for this
  * tenant. A saved version is a promise that downstream systems rely on, so it
@@ -19,28 +16,23 @@ export async function saveDefinition(tenantId: string, input: unknown): Promise<
   if (!parsed.ok) throw new ValidationError(parsed.errors);
   const { config } = parsed;
 
-  for (let attempt = 1; ; attempt++) {
-    const latest = await ExportDefinitionModel.findOne({ tenantId, name: config.name })
-      .sort({ version: -1 })
-      .select({ version: 1 })
-      .lean<{ version: number }>();
-    const definition: ExportDefinition = {
-      _id: randomUUID(),
-      tenantId,
-      name: config.name,
-      version: (latest?.version ?? 0) + 1,
-      config,
-      createdAt: new Date(),
-    };
-    try {
-      await ExportDefinitionModel.create(definition);
-      return definition;
-    } catch (error) {
-      // Two saves picked the same version number; the unique index let one win. Try the next number.
-      if ((error as { code?: unknown }).code === DUPLICATE_KEY && attempt < MAX_SAVE_ATTEMPTS) continue;
-      throw error;
-    }
-  }
+  const latest = await ExportDefinitionModel.findOne({ tenantId, name: config.name })
+    .sort({ version: -1 })
+    .select({ version: 1 })
+    .lean<{ version: number }>();
+    
+  const definition: ExportDefinition = {
+    _id: randomUUID(),
+    tenantId,
+    name: config.name,
+    version: (latest?.version ?? 0) + 1,
+    config,
+    createdAt: new Date(),
+  };
+  // Two saves of the same name at once can pick the same version number. The unique
+  // index lets one win; the other fails with a duplicate-key error. We accept that.
+  await ExportDefinitionModel.create(definition);
+  return definition;
 }
 
 /** The newest version of each of the tenant's exports, sorted by name. */
