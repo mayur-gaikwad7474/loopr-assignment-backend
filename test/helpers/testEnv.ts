@@ -28,7 +28,7 @@ export interface TestEnv {
 }
 
 /**
- * Stores a definition the way saveDefinition did before chunk 9: shape checked,
+ * Stores a definition the way an older saveDefinition did: shape checked,
  * but not checked against the database. Tests use it to show that the engine
  * stays inside its tenant even if a bad config got in (by an old version, a
  * bug, or a direct database write).

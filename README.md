@@ -2,7 +2,7 @@
 
 A working slice of a shared export platform for Loopr's inspection data. It copies inspection images into a customer's storage, with the selection and folder layout set by a configuration document, not by code. It keeps working when an image is missing, when storage is flaky, when the destination goes down, and when the process is killed halfway.
 
-- [Video walkthrough](https://drive.google.com/file/d/1uQdUujSGxTJHNtFkn8VvbhFXYKFsOWvi/view?usp=sharing) (about 9½ minutes): the problem, the architecture, one export from start to finish, and how five kinds of failure are handled. Watch it first for the big picture. The same file is in this repository as `architecture-explainer.mp4`.
+- [Video walkthrough](https://drive.google.com/file/d/1uQdUujSGxTJHNtFkn8VvbhFXYKFsOWvi/view?usp=sharing) (about 9½ minutes): the problem, the architecture, one export from start to finish, and how five kinds of failure are handled. Watch it first for the big picture.
 - [DESIGN.md](DESIGN.md): the design of the whole platform, all three scenarios, guarantees and limits, and what is implemented, simulated and proposed.
 - [SUMMARY.md](SUMMARY.md): what was built, what was left out, what comes next, and the hours spent.
 

@@ -6,7 +6,7 @@ import { DestinationUnavailableError, NotFoundError } from '../../utils/errors';
 import { destinationForRun } from './deliverer.service';
 import type { EngineDeps } from './engineDeps.service';
 
-/** Where the manifest goes: the prefix, then `_manifests/<runId>.json` (appendix I). */
+/** Where the manifest goes: the prefix, then `_manifests/<runId>.json`. */
 export function manifestKey(run: ExportRun): string {
   const key = `_manifests/${run._id}.json`;
   return run.config.destination.prefix ? `${run.config.destination.prefix}/${key}` : key;
@@ -37,7 +37,7 @@ async function* jsonArray<T>(
 }
 
 /**
- * The manifest of appendix I, as a stream. `delivered` is sorted by key;
+ * The run's manifest, as a stream. `delivered` is sorted by key;
  * `skipped` and `failed` by image ID, so two runs over the same data differ
  * only in `runId` and `generatedAt`.
  */

@@ -63,7 +63,7 @@ describe('put and stat', () => {
     expect((await readFile(path.join(bucket, 'inspections/S-101/img-0004-ann.jpg'))).equals(bytes)).toBe(true);
   });
 
-  it('stores an object at <destRoot>/<connection root>/<key> (appendix H)', async () => {
+  it('stores an object at <destRoot>/<connection root>/<key>', async () => {
     await dest.put('a/b/c.jpg', body(Buffer.from('x')));
     expect(await listFiles(destRoot)).toEqual(['acme-bucket/a/b/c.jpg']);
   });

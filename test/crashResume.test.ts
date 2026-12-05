@@ -92,7 +92,7 @@ async function referenceRun(config: Record<string, any>, overrides: Partial<Engi
   return { run, items: await itemsOf(run._id) };
 }
 
-describe('a crash between upload and ledger write (fix.md test 3)', () => {
+describe('a crash between upload and ledger write', () => {
   const config = { ...CONFIG_A(), name: 'crash-after-upload', concurrency: 1 };
   const puts: Array<{ runnerId: string; key: string }> = [];
   let reference: Awaited<ReturnType<typeof referenceRun>>;

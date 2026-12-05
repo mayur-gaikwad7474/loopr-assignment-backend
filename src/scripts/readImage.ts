@@ -1,5 +1,5 @@
 /**
- * Manual check for chunk 3: finds an image by ID in a tenant's records and opens
+ * Manual check: finds an image by ID in a tenant's records and opens
  * it through the resolver, as the engine will. Reads only; writes nothing.
  *
  *   npm run image -- acme img-0001-raw      old format (v1)

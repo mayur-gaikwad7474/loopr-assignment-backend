@@ -44,7 +44,7 @@ const withA = (change: (c: Record<string, any>) => void) => {
   return config;
 };
 
-describe('validateConfig: both samples pass (fix.md test 1)', () => {
+describe('validateConfig: both samples pass', () => {
   it('sample A passes, with defaults filled in', async () => {
     const result = await validateConfig('acme', CONFIG_A());
     expect(result).toEqual({ ok: true, config: { ...CONFIG_A(), concurrency: 4 } });
@@ -64,7 +64,7 @@ describe('validateConfig: both samples pass (fix.md test 1)', () => {
 });
 
 /**
- * One case per rule in appendix F. Each bad config is rejected with an error
+ * One case per config rule. Each bad config is rejected with an error
  * whose path names the field, and a message that says what is wrong.
  */
 const RULES: Array<{ rule: string; config: () => unknown; path: string; message: RegExp }> = [
@@ -112,7 +112,7 @@ const RULES: Array<{ rule: string; config: () => unknown; path: string; message:
   { rule: 'session of this tenant', config: () => withA((c) => { c.source.sessionIds = ['S-999']; }), path: 'source.sessionIds.0', message: /S-999.*does not exist for this tenant/ },
   { rule: 'connection of this tenant', config: () => withA((c) => { c.destination.connectionId = 'no-bucket'; }), path: 'destination.connectionId', message: /no-bucket.*does not exist for this tenant/ },
   { rule: 'connection with a registered type', config: () => withA((c) => { c.destination.connectionId = 'acme-ftp'; }), path: 'destination.connectionId', message: /"ftp", which is not supported/ },
-  // Beyond appendix F: a session outside the listed workspaces could never match.
+  // Beyond the shape rules: a session outside the listed workspaces could never match.
   { rule: 'session inside a listed workspace', config: () => withA((c) => { c.source.sessionIds = ['S-201']; }), path: 'source.sessionIds.0', message: /ws-plant-2.*not in source.workspaceIds/ },
 ];
 
@@ -149,7 +149,7 @@ describe('validateConfig: every error at once', () => {
   });
 });
 
-describe('validateConfig: tenant fences (fix.md test 8)', () => {
+describe('validateConfig: tenant fences', () => {
   it('acme cannot name a workspace of globex', async () => {
     const errors = await errorsFor(withA((c) => { c.source.workspaceIds = ['ws-main']; }));
     expect(errors).toEqual([{ path: 'source.workspaceIds.0', message: 'workspace "ws-main" does not exist for this tenant' }]);

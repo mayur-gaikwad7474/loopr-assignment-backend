@@ -3,7 +3,7 @@ import type { ConfigError, ExportConfig } from '../types';
 import { validateTemplate } from '../utils/keyTemplate';
 
 /**
- * The shape of an export config (story.md, appendix F). This checks shape and
+ * The shape of an export config. This checks shape and
  * fills in defaults only. Checks that need the database (does this workspace or
  * connection belong to the tenant?) come later, in validateConfig.
  *

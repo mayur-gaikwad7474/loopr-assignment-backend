@@ -25,7 +25,7 @@ class DestinationWriteFailure {
 
 /**
  * A simulated customer bucket: a folder on the local disk.
- * An object lives at <destRoot>/<root>/<key> (appendix H).
+ * An object lives at <destRoot>/<root>/<key>.
  *
  * Writes go to a temporary file in the same folder, are flushed to disk, and are
  * then renamed to the final key. A rename within one folder is atomic, so a reader

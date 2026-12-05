@@ -91,7 +91,7 @@ function countingPuts(): { keys: string[]; overrides: Partial<EngineDeps> } {
   };
 }
 
-describe('executeRun: sample config A (appendix L)', () => {
+describe('executeRun: sample config A', () => {
   let run: ExportRun;
   let items: ExportItem[];
 
@@ -105,7 +105,7 @@ describe('executeRun: sample config A (appendix L)', () => {
     expect(run.lastError).toBeNull();
   });
 
-  it('gives every item the outcome in appendix L', () => {
+  it('gives every item its expected outcome', () => {
     expect(items.map((i) => [i.imageId, i.status, i.reason])).toEqual([
       ['img-0004-ann', 'delivered', null],
       ['img-0008-ann', 'skipped', 'image_not_found'],
@@ -139,7 +139,7 @@ describe('executeRun: sample config A (appendix L)', () => {
     if (v2.ref.scheme === 'v2') expect(v2.sha256).toBe(v2.ref.sha256);
   });
 
-  it('writes a manifest that matches appendix I', async () => {
+  it('writes the expected manifest', async () => {
     expect(manifestKey(run)).toBe(`inspections/_manifests/${run._id}.json`);
     const manifest = await readManifest(run);
     expect(manifest).toEqual({
@@ -212,7 +212,7 @@ describe('executeRun: sample config A (appendix L)', () => {
 });
 
 describe('executeRun: sample config B', () => {
-  it('delivers forty different files and ends succeeded (fix.md test 2)', async () => {
+  it('delivers forty different files and ends succeeded', async () => {
     const { run, items } = await runExport('acme', CONFIG_B(), env.deps({ pageSize: 3 }));
     expect(run.status).toBe('succeeded');
     expect(items).toHaveLength(40);
@@ -234,7 +234,7 @@ describe('executeRun: sample config B', () => {
     expect(manifest.delivered.map((d: { key: string }) => d.key)).toEqual(files);
   });
 
-  it('a second run uploads nothing: every item is delivered with reused: true (fix.md test 11)', async () => {
+  it('a second run uploads nothing: every item is delivered with reused: true', async () => {
     const config = { ...CONFIG_B(), name: 'reuse', destination: { connectionId: 'acme-bucket', prefix: 'reuse' } };
     const first = await runExport('acme', config);
     expect(first.run.status).toBe('succeeded');
@@ -253,7 +253,7 @@ describe('executeRun: sample config B', () => {
     expect(puts.keys).toEqual([manifestKey(second.run)]);
     expect((await getProgress('acme', second.run._id, env.deps())).counts).toMatchObject({ delivered: 40, reused: 40 });
 
-    // Two runs over the same data differ only in runId and generatedAt (appendix I).
+    // Two runs over the same data differ only in runId and generatedAt.
     const strip = ({ runId: _r, generatedAt: _g, ...rest }: Record<string, any>) => rest;
     const [a, b] = [await readManifest(first.run), await readManifest(second.run)];
     expect(strip(b)).toEqual({ ...strip(a), export: { name: 'reuse', version: 2 } });

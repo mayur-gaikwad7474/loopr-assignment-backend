@@ -7,7 +7,7 @@ import { TemplateError } from '../src/utils/errors';
 const TEMPLATE_A = '{session.name}/{record.serialNumber}_{image.kind}_{image.id}.{image.ext}';
 const TEMPLATE_B = '{session.name}/{record.result}/{record.inspectedAt:yyyyMMdd}_{image.id}.{image.ext}';
 
-/** A context shaped like the seed data (appendix K) for an acme record. */
+/** A context shaped like the seed data for an acme record. */
 function acmeContext(seq: number, kind: 'raw' | 'annotated'): KeyContext {
   const n = String(seq).padStart(4, '0');
   const sessions = ['S-101', 'S-102', 'S-103', 'S-201', 'S-202'];
@@ -33,7 +33,7 @@ function withRecord(overrides: Partial<KeyContext['record']>): KeyContext {
 }
 
 describe('ALLOWED_PLACEHOLDERS', () => {
-  it('is exactly the list in appendix F', () => {
+  it('is exactly the documented list', () => {
     expect([...ALLOWED_PLACEHOLDERS].sort()).toEqual([
       'image.ext', 'image.id', 'image.kind',
       'record.defectType', 'record.id', 'record.inspectedAt', 'record.result', 'record.serialNumber',
@@ -42,7 +42,7 @@ describe('ALLOWED_PLACEHOLDERS', () => {
   });
 });
 
-describe('renderKey: the sample templates give the keys in appendix L', () => {
+describe('renderKey: the sample templates give the expected keys', () => {
   it.each([
     [4, 'S-101/SN-1004_annotated_img-0004-ann.jpg'],
     [8, 'S-101/SN-1008_annotated_img-0008-ann.jpg'],

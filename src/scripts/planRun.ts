@@ -1,5 +1,5 @@
 /**
- * Manual check for chunk 5: saves a config as a new version, starts a run and
+ * Manual check: saves a config as a new version, starts a run and
  * plans it, then prints the run and its ledger. Writes to the database (a
  * definition, a run and its items); uploads nothing.
  *

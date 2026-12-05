@@ -141,7 +141,7 @@ describe('renewLease and releaseLease', () => {
 });
 
 describe('executeRun and the lease', () => {
-  it('throws LeaseHeldError while another runner holds a live lease, and changes nothing (fix.md test 9)', async () => {
+  it('throws LeaseHeldError while another runner holds a live lease, and changes nothing', async () => {
     const run = await newRun();
     const held = await acquireLease('acme', run._id, runner('runner-1'));
     await expect(executeRun('acme', run._id, runner('runner-2'))).rejects.toBeInstanceOf(LeaseHeldError);

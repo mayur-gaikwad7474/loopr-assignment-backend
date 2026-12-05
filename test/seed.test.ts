@@ -53,7 +53,7 @@ async function fileHashes(tenantId: string): Promise<Record<string, string | nul
   return out;
 }
 
-describe('seed: counts match appendix K', () => {
+describe('seed: counts match the sample dataset', () => {
   it('reports the expected SeedInfo', () => {
     expect(info).toEqual({
       tenants: ['acme', 'globex'],

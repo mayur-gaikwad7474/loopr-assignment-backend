@@ -164,7 +164,7 @@ describe('startRun', () => {
 });
 
 describe('plan', () => {
-  it('sample config A: the ledger holds exactly the six images and keys in appendix L', async () => {
+  it('sample config A: the ledger holds exactly the six expected images and keys', async () => {
     const { run, items } = await planNew('acme', CONFIG_A());
     expect(items.map((i) => [i.imageId, i.destKey])).toEqual([
       ['img-0004-ann', 'inspections/S-101/SN-1004_annotated_img-0004-ann.jpg'],
@@ -200,7 +200,7 @@ describe('plan', () => {
     ]));
   });
 
-  it('a record inserted after startRun is not planned; the next run gets it (fix.md test 7)', async () => {
+  it('a record inserted after startRun is not planned; the next run gets it', async () => {
     await saveDefinition('acme', { ...CONFIG_A(), name: 'late-arrival' });
     const run = await startRun('acme', 'late-arrival', env.deps());
     const late = await insertRecord({ _id: 'R-LATE-1' });

@@ -105,7 +105,7 @@ function sha256Hex(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-/** Where the resolver will look for a reference (appendix H). */
+/** Where the resolver will look for a reference. */
 export function storagePathFor(storageRoot: string, tenantId: string, ref: ImageRef): string {
   return ref.scheme === 'v1'
     ? path.join(storageRoot, 'legacy', tenantId, ref.path)
@@ -184,7 +184,7 @@ function upsertAll<T extends { _id: string }>(docs: T[]): AnyBulkWriteOperation<
 }
 
 /**
- * Writes the fixed sample dataset (appendix K). Repeatable: every document is
+ * Writes the fixed sample dataset. Repeatable: every document is
  * upserted by `_id` and every file is rewritten with the same bytes, so seeding
  * twice gives the same data with no duplicates.
  */

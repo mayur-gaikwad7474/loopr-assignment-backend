@@ -73,7 +73,7 @@ const unavailable = () => new ImageUnavailableError('storage timed out');
 const destinationDown = () => new DestinationUnavailableError('bucket refused the connection');
 
 describe('temporary failures: retry with backoff', () => {
-  it('an image unavailable twice, then available, is delivered with attempts 3 after two growing delays (fix.md test 4)', async () => {
+  it('an image unavailable twice, then available, is delivered with attempts 3 after two growing delays', async () => {
     const before = env.sleeps.length;
     const { run, items } = await runOnce(
       config(CONFIG_A(), 'flaky'),
@@ -142,7 +142,7 @@ describe('temporary failures: retry with backoff', () => {
 });
 
 describe('permanent failures: record and move on', () => {
-  it('a missing image is skipped with image_not_found, the run ends completed_with_errors, and the manifest lists it (fix.md test 5)', async () => {
+  it('a missing image is skipped with image_not_found, the run ends completed_with_errors, and the manifest lists it', async () => {
     const { run, items } = await runOnce(config(CONFIG_A(), 'missing-skip'));
     expect(run.status).toBe('completed_with_errors');
     expect(items.find((i) => i.imageId === 'img-0008-ann')).toMatchObject({ status: 'skipped', reason: 'image_not_found', attempts: 0 });
@@ -156,7 +156,7 @@ describe('permanent failures: record and move on', () => {
     expect(env.sleeps.length).toBe(before);
   });
 
-  it('with onMissingImage "fail", a missing image fails the run and no manifest is written (fix.md test 5)', async () => {
+  it('with onMissingImage "fail", a missing image fails the run and no manifest is written', async () => {
     const { run, items } = await runOnce(config(CONFIG_A(), 'missing-fail', { onMissingImage: 'fail', concurrency: 1 }));
     expect(run.status).toBe('failed');
     expect(run.lastError).toContain('img-0008-ann');
@@ -176,7 +176,7 @@ describe('permanent failures: record and move on', () => {
 });
 
 describe('destination-wide failures: pause the run', () => {
-  it(`pauses after ${PAUSE_AFTER_DESTINATION_FAILURES} failures in a row, fails no item and counts no attempt; resumes to succeeded (fix.md test 6)`, async () => {
+  it(`pauses after ${PAUSE_AFTER_DESTINATION_FAILURES} failures in a row, fails no item and counts no attempt; resumes to succeeded`, async () => {
     const puts: string[] = [];
     const deps = env.deps({
       faults: scriptedFaults([{ point: 'destination.put', times: Infinity, match: (i) => { puts.push(i.key!); return true; }, error: destinationDown }]),

@@ -59,7 +59,7 @@ async function databaseErrors(tenantId: string, input: unknown): Promise<ConfigE
     if (workspaceId === undefined) {
       errors.push({ path: `source.sessionIds.${i}`, message: `session ${JSON.stringify(id)} does not exist for this tenant` });
     } else if (!listedWorkspaces.has(workspaceId)) {
-      // Not an appendix F rule: such a session can never match, so the export would silently select nothing.
+      // Not a shape rule: such a session can never match, so the export would silently select nothing.
       errors.push({
         path: `source.sessionIds.${i}`,
         message: `session ${JSON.stringify(id)} is in workspace ${JSON.stringify(workspaceId)}, which is not in source.workspaceIds`,
@@ -82,8 +82,8 @@ async function databaseErrors(tenantId: string, input: unknown): Promise<ConfigE
 }
 
 /**
- * Validates a customer's export config for one tenant: its shape (appendix F,
- * via parseConfig) and every reference it makes into the database. Returns
+ * Validates a customer's export config for one tenant: its shape (via
+ * parseConfig) and every reference it makes into the database. Returns
  * every error at once, or the config with defaults filled in. Never throws for
  * a bad config.
  *

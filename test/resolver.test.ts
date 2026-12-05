@@ -42,7 +42,7 @@ describe('image resolver on hand-made storage', () => {
   beforeAll(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'loopr-resolver-'));
     images = createImageResolver({ storageRoot: root });
-    // Layout from appendix H: legacy/<tenant>/<path> and blobs/<tenant>/<key>.
+    // Storage layout: legacy/<tenant>/<path> and blobs/<tenant>/<key>.
     await put(root, 'legacy/acme/2026/img-old.jpg', oldBytes);
     await put(root, `blobs/acme/${v2.scheme === 'v2' ? v2.key : ''}`, newBytes);
     await put(root, 'legacy/globex/2026/secret.jpg', Buffer.from('globex only'));
@@ -55,7 +55,7 @@ describe('image resolver on hand-made storage', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  describe('both reference formats return the right bytes (fix.md test 10)', () => {
+  describe('both reference formats return the right bytes', () => {
     it('v1 reads legacy/<tenant>/<path>', async () => {
       const { bytes, sizeBytes } = await read(images, 'acme', v1);
       expect(bytes.equals(oldBytes)).toBe(true);

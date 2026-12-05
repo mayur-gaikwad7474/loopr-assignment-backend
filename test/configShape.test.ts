@@ -105,7 +105,7 @@ describe('parseConfig: unknown fields', () => {
   });
 });
 
-describe('parseConfig: shape rules (appendix F)', () => {
+describe('parseConfig: shape rules', () => {
   it.each<[string, (c: Record<string, any>) => void, string]>([
     ['name missing', (c) => { delete c.name; }, 'name'],
     ['name with upper case', (c) => { c.name = 'Failed'; }, 'name'],

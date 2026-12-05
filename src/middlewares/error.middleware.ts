@@ -16,7 +16,7 @@ export function notFoundHandler(req: Request, res: Response): void {
 }
 
 /**
- * Turns errors into the API's error body (appendix J). Only known errors show
+ * Turns errors into the API's error body. Only known errors show
  * their message; anything else is logged and answered with a generic 500, so
  * internal details never reach a client.
  */
